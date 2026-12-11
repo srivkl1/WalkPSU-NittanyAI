@@ -933,6 +933,97 @@ a.list-row:active {
   padding: 0 14px;
 }
 
+/* A page title with a line under it (Admin, a club's dashboard). */
+.page-head {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+/* Admin: counts that jump to their section, tinted when something is waiting. */
+.admin-tiles {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.admin-tile {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  min-height: 88px;
+  padding: 12px;
+  border: 0;
+  color: var(--muted);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: transform 160ms var(--ease-out);
+}
+
+.admin-tile:active {
+  transform: scale(0.97);
+}
+
+.admin-tile-value {
+  color: var(--text);
+  font-size: 28px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
+}
+
+.admin-tile.is-waiting {
+  background: var(--accent);
+  color: color-mix(in srgb, var(--accent-ink) 85%, transparent);
+}
+
+.admin-tile.is-waiting .admin-tile-value {
+  color: var(--accent-ink);
+}
+
+.admin-section {
+  scroll-margin-top: calc(var(--safe-top) + 12px);
+}
+
+.admin-section h2 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.admin-count {
+  display: inline-grid;
+  place-items: center;
+  min-width: 24px;
+  height: 24px;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+
+.admin-target-label.is-set {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+/* Inside the card the map needs no shadow of its own. */
+.admin-new .admin-map {
+  height: 280px;
+  border-radius: var(--radius-ctl);
+  box-shadow: none;
+}
+
+.admin-quick-drop {
+  min-height: 44px;
+  color: var(--muted);
+  font-size: 15px;
+}
+
 /* Club dashboard. */
 .back-row {
   display: inline-flex;
@@ -963,6 +1054,19 @@ a.list-row:active {
   font-variant-numeric: tabular-nums;
   line-height: 1.05;
   letter-spacing: -0.03em;
+}
+
+.retention-card.is-empty strong {
+  font-size: 20px;
+  line-height: 1.25;
+}
+
+.show-all {
+  align-self: center;
+  min-height: 44px;
+  color: var(--accent);
+  font-size: 15px;
+  font-weight: 600;
 }
 
 .stat-tiles {
@@ -1067,4 +1171,23 @@ a.list-row:active {
   flex-shrink: 0;
   font-variant-numeric: tabular-nums;
   text-align: right;
+}
+
+/* Clubs: a club I don't run; tapping it shows the role form to ask an admin. */
+.club-option {
+  width: 100%;
+  border: 0;
+  background: none;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.club-option:disabled {
+  opacity: 1;
+  cursor: default;
+}
+
+.club-ask-row .club-ask-form {
+  padding: 0 16px 16px;
 }

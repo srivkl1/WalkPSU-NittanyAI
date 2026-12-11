@@ -45,7 +45,7 @@ export async function uploadHintPhoto(file: File) {
   return supabase.storage.from('drop-hints').getPublicUrl(path).data.publicUrl
 }
 
-/** A Penn State Discover event picked by /api/search-events. Mirrors EventResult in api/search-events.ts. */
+/** A Penn State Discover event as the AI endpoints send it. Mirrors EventResult in api/_events.ts. */
 export type EventResult = {
   id: string
   title: string
@@ -145,36 +145,54 @@ export function subscribeToMyActivity(onChange: () => void) {
   }
 }
 
-/** A live drop as search sees it: only what the map already shows, never its coordinates. */
+/** A live drop as Ask WalkPSU sees it: only what the map already shows, never its coordinates. */
 export type SearchableDrop = { id: string; title: string; at?: string }
-/** `mode` is "keyword" when Gemini couldn't answer and the server's keyword search did instead. */
-export type SearchAnswer = { results: EventResult[]; dropIds: string[]; mode: 'ai' | 'keyword' }
-
-// Same request over the same drops: reuse the answer instead of spending another Gemini call (and search quota).
-const searchCache = new Map<string, SearchAnswer>()
+/** What Ask WalkPSU did for a message. Mirrors AssistantAction in api/assistant.ts. */
+export type AssistantAction =
+  | { kind: 'search'; results: EventResult[]; dropIds: string[] }
+  | { kind: 'plan'; plan: PlanAnswer }
+  | { kind: 'rsvp'; event: EventResult; going: boolean; count: number }
+  | { kind: 'show'; event: EventResult }
+  | { kind: 'answer'; results: EventResult[] }
+/** `mode` is "keyword" when Gemini couldn't answer and the server worked it out from the words. */
+export type AssistantAnswer = { reply: string; action: AssistantAction; mode: 'ai' | 'keyword' }
+/** An earlier turn, sent back as context: what was said and the ids of the events shown with it. */
+export type AssistantTurn = { role: 'user' | 'assistant'; text: string; events: string[] }
 
 /**
- * Natural-language search: campus events from the Discover snapshot, plus which live drops fit, in one Gemini call.
- * Throws a user-facing message (busy, rate limited, offline).
+ * Ask WalkPSU: one message, with the last few turns, the live drops (titles and buildings only), and the number of
+ * the building I'm nearest. Off campus (no building within 250 m) it sends `here`, my spot rounded to about 100 m,
+ * instead: the server only times walks with it (never stored, logged, or shown to Gemini). The server may RSVP me (as me, through set_going), so this tells
+ * the RSVP listeners. Throws a user-facing message.
  */
-export async function searchEvents(query: string, drops: SearchableDrop[]) {
-  const key = `${query.trim().toLowerCase()}|${drops.map((d) => d.id).join(',')}`
-  const cached = searchCache.get(key)
-  if (cached) return cached
+export async function askAssistant(message: string, history: AssistantTurn[], drops: SearchableDrop[], from: string | null, here: { lat: number; lng: number } | null = null): Promise<AssistantAnswer> {
   const token = await getAccessToken()
-  const response = await fetch('/api/search-events', {
+  const response = await fetch('/api/assistant', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...(token && { Authorization: `Bearer ${token}` }) },
-    body: JSON.stringify({ query, drops }),
+    body: JSON.stringify({ message, history, drops, from, ...(here && { here }) }),
   }).catch(() => null)
-  if (!response) throw new Error('Couldn’t reach the event finder. Check your connection')
+  if (!response) throw new Error('Couldn’t reach WalkPSU. Check your connection')
   const body = await response.json().catch(() => ({}))
-  // No JSON error from our function means the platform gave up on it (a timeout or a crash).
-  if (!response.ok) throw new Error(body.error ?? (response.status >= 500 ? 'The event finder took too long. Try again' : `Search failed (${response.status})`))
-  const answer: SearchAnswer = { results: body.results ?? [], dropIds: body.dropIds ?? [], mode: body.mode === 'keyword' ? 'keyword' : 'ai' }
-  // Keyword answers aren't kept, so the next try gets Gemini again once it's back.
-  if (answer.mode === 'ai') searchCache.set(key, answer)
-  return answer
+  if (!response.ok) throw new Error(body.error ?? (response.status >= 500 ? 'That took too long. Try again' : `Something went wrong (${response.status})`))
+  const answer = body as AssistantAnswer
+  if (answer.action?.kind === 'rsvp') for (const notify of activityListeners) notify()
+  return { reply: String(answer.reply ?? ''), action: answer.action ?? { kind: 'answer', results: [] }, mode: answer.mode === 'keyword' ? 'keyword' : 'ai' }
+}
+
+/** One stop of a planned walk. Mirrors PlanStop in api/plan-route.ts. */
+export type PlanStop = { event: EventResult; arrive_at: string; leave_at: string; walk_min: number; walk_m: number }
+/**
+ * Where a plan's walk starts: a building I named (`said`, "done at Willard at 2"), the building I'm at, or off campus
+ * my rough spot (`num` null). Mirrors PlanStart in api/_events.ts.
+ */
+export type PlanStart = { num: string | null; name: string; lat: number; lng: number; said: boolean }
+/** A planned walk through campus events. Mirrors PlanAnswer in api/_events.ts. */
+export type PlanAnswer = {
+  window: { start: string; end: string; label: string }
+  stops: PlanStop[]
+  from: PlanStart | null
+  mode: 'ai' | 'keyword'
 }
 
 export async function getDrop(id: string) {
@@ -261,6 +279,71 @@ export async function decideOrganizerRequest(requestId: string, approve: boolean
   return unwrap(await supabase.rpc('decide_organizer_request', { p_request_id: requestId, p_approve: approve }))
 }
 
+/** Gemini's reading of a flyer, for the organizer to check. Mirrors FlyerDraft in api/read-flyer.ts. */
+export type FlyerDraft = {
+  title: string
+  starts_at: string | null
+  ends_at: string | null
+  location: string
+  building: { num: string; name: string; lat: number; lng: number } | null
+  theme: string | null
+  benefits: string[]
+}
+/** Mirrors FlyerReading in api/read-flyer.ts: the draft, and what to double-check. */
+export type FlyerReading = { draft: FlyerDraft; notes: string[] }
+
+/**
+ * Organizers: reads their club's flyer into a draft event (/api/read-flyer). The photo goes to Gemini only, never
+ * stored. Throws a user-facing message (the form still works by hand).
+ */
+export async function readFlyer(organization: string, photo: { data: string; type: string }): Promise<FlyerReading> {
+  const token = await getAccessToken()
+  const response = await fetch('/api/read-flyer', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...(token && { Authorization: `Bearer ${token}` }) },
+    body: JSON.stringify({ organization, image: photo.data, type: photo.type }),
+  }).catch(() => null)
+  if (!response) throw new Error('Couldn’t reach the flyer reader. Check your connection')
+  const body = await response.json().catch(() => ({}))
+  if (!response.ok) throw new Error(body.error ?? 'The flyer reader took too long. Fill it in yourself, or try again')
+  return body as FlyerReading
+}
+
+/** Organizers: files one of their club's events for an admin to approve. */
+export async function submitClubEvent(organization: string, event: Omit<FlyerDraft, 'starts_at' | 'ends_at'> & { starts_at: string; ends_at: string }) {
+  return unwrap(
+    await supabase.rpc('submit_club_event', {
+      p_organization: organization,
+      p_title: event.title,
+      p_starts_at: event.starts_at,
+      p_ends_at: event.ends_at,
+      p_location: event.location || null,
+      p_building: event.building,
+      p_theme: event.theme,
+      p_benefits: event.benefits,
+    }),
+  )
+}
+
+/** Organizers: their club's recent submissions (waiting, approved, declined), newest first. */
+export async function getClubSubmissions(organization: string) {
+  return unwrap(await supabase.from('club_event_submissions').select('*').eq('organization', organization).order('created_at', { ascending: false }).limit(20))
+}
+
+/** Admins: club events waiting for review, oldest first, with who sent each. */
+export async function getPendingClubEvents() {
+  const submissions = unwrap(await supabase.from('club_event_submissions').select('*').eq('status', 'pending').order('created_at'))
+  if (submissions.length === 0) return []
+  const players = unwrap(await supabase.from('players').select('id, display_name').in('id', [...new Set(submissions.map((s) => s.submitted_by))]))
+  const names = new Map(players.map((p) => [p.id, p.display_name]))
+  return submissions.map((s) => ({ ...s, display_name: names.get(s.submitted_by) ?? 'An organizer' }))
+}
+
+/** Admins only: approve (it goes on the map) or decline. */
+export async function decideClubEvent(submissionId: string, approve: boolean) {
+  return unwrap(await supabase.rpc('decide_club_event', { p_submission_id: submissionId, p_approve: approve }))
+}
+
 /** Organizers (and admins): a club's numbers. Counts only. */
 export async function getClubStats(organization: string) {
   return unwrap(await supabase.rpc('club_stats', { p_organization: organization }))
@@ -292,7 +375,44 @@ export async function getClubInsights(organization: string): Promise<ClubInsight
   return body as ClubInsights
 }
 
-/** Any player: pins "volleyball here right now" at my position for `minutes` (15–180). */
+/** Mirrors WeatherKind in api/_weather.ts. */
+export type WeatherKind = 'clear' | 'partly' | 'clouds' | 'fog' | 'rain' | 'snow' | 'storm'
+/** State College's weather now and for the next 12 hours. Mirrors Weather in api/_weather.ts. */
+export type Weather = {
+  now: { tempF: number | null; text: string; kind: WeatherKind; isDay: boolean }
+  hours: { at: string; tempF: number; text: string; kind: WeatherKind; precipPct: number | null }[]
+  updatedAt: string
+}
+
+/** Live weather from the National Weather Service, through /api/weather. Null when it can't be had. */
+export async function getWeather(): Promise<Weather | null> {
+  const response = await fetch('/api/weather').catch(() => null)
+  if (!response?.ok) return null
+  const body = await response.json().catch(() => null)
+  return (body?.weather as Weather | null) ?? null
+}
+
+/** Mirrors MeetupVerdict in api/screen-meetup.ts. "rules": Gemini wasn't asked or couldn't answer. */
+export type MeetupVerdict = { ok: true; mode: 'ai' | 'rules' } | { ok: false; reason: string; mode: 'ai' | 'rules' }
+
+/**
+ * Safety screening before a meetup is pinned (/api/screen-meetup): only the text is sent, never where. An approved
+ * text may then be posted once, by me, in the next 10 minutes. Throws a user-facing message.
+ */
+export async function screenMeetup(text: string): Promise<MeetupVerdict> {
+  const token = await getAccessToken()
+  const response = await fetch('/api/screen-meetup', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...(token && { Authorization: `Bearer ${token}` }) },
+    body: JSON.stringify({ text }),
+  }).catch(() => null)
+  if (!response) throw new Error('Couldn’t check your meetup. Check your connection')
+  const body = await response.json().catch(() => ({}))
+  if (!response.ok) throw new Error(body.error ?? 'Couldn’t check your meetup. Try again')
+  return body as MeetupVerdict
+}
+
+/** Any player: pins "volleyball here right now" at my position for `minutes` (15–180). Screen it first. */
 export async function createMeetup(meetup: { text: string; lat: number; lng: number; minutes: number; buildingNum: string | null }) {
   return unwrap(
     await supabase.rpc('create_meetup', { p_text: meetup.text, p_lat: meetup.lat, p_lng: meetup.lng, p_minutes: meetup.minutes, p_building_num: meetup.buildingNum }),

@@ -56,7 +56,11 @@ async function buildAndServe() {
   }
 }
 
-async function newPhone(browser, position) {
+/**
+ * A phone at `position`, joined as Rayhan. vite preview doesn't run web/api, so /api/weather answers `weather`
+ * (default: none, so the map shows no weather); `path` adds to the address (e.g. "?weather=snow").
+ */
+async function newPhone(browser, position, { weather = null, path = '' } = {}) {
   const context = await browser.newContext({
     viewport: { width: 375, height: 812 },
     deviceScaleFactor: 2,
@@ -71,7 +75,8 @@ async function newPhone(browser, position) {
   // Console only says "Failed to load resource"; record the URL from the response instead.
   page.on('console', (m) => m.type() === 'error' && !/WebSocket|realtime|Failed to load resource/i.test(m.text()) && page.errors.push(m.text()))
   page.on('response', (r) => r.status() >= 400 && page.errors.push(`${r.status()} ${r.request().method()} ${r.url()}`))
-  await page.goto(BASE)
+  await page.route('**/api/weather', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ weather }) }))
+  await page.goto(BASE + path)
   await page.fill('form input.input', 'Rayhan')
   await page.click('text=Start playing')
   return page
@@ -183,10 +188,15 @@ async function mapScenario(browser) {
   check('recenter returns to the player at zoom 17', Math.round(await page.evaluate(() => window.__walkpsuMap.getZoom())) === 17)
 
   const tabs = await page.$$eval('.bottom-nav-tab', (els) => els.map((e) => e.textContent.trim()))
-  check('no leaderboard tab; admins get Clubs', JSON.stringify(tabs) === '["Map","Clubs","Profile"]', tabs)
+  check('no leaderboard tab; admins get Clubs and Admin', JSON.stringify(tabs) === '["Map","Clubs","Admin","Profile"]', tabs)
 
-  await page.goto(`${BASE}/admin`)
+  await page.click('.bottom-nav a[href="/admin"]')
   await mapReady(page)
+  const top = (await page.textContent('.admin-tiles')).replace(/\s+/g, ' ')
+  check('the Admin tab opens on what’s waiting and what’s live', /Events to approve/.test(top) && /Organizer requests/.test(top) && /\d+ ?Live check-ins/.test(top), top)
+  // The map sits below the approvals; bring it on screen so a tap lands on it.
+  await page.locator('.admin-map').scrollIntoViewIfNeeded()
+  await page.waitForTimeout(400)
   const oldMain = await page.evaluate(() => {
     const map = window.__walkpsuMap
     map.jumpTo({ center: [-77.862804, 40.796443], zoom: 17 })
@@ -199,7 +209,7 @@ async function mapScenario(browser) {
   // The target dot appears on the map's next repaint, which can lag on software WebGL.
   await page.waitForFunction(() => window.__walkpsuMap.queryRenderedFeatures({ layers: ['admin-target'] }).length > 0, null, { timeout: 5000 }).catch(() => {})
   const admin = await page.evaluate(() => ({
-    where: document.querySelector('main section > p.muted.footnote')?.textContent,
+    where: document.querySelector('.admin-target-label')?.textContent,
     title: document.querySelector('form input.input')?.value,
     target: window.__walkpsuMap.queryRenderedFeatures({ layers: ['admin-target'] }).length,
   }))
@@ -214,121 +224,318 @@ async function mapScenario(browser) {
   await page.context().close()
 }
 
-async function searchScenario(browser) {
-  console.log('\n# AI event search (the mock stands in for /api/search-events and Gemini)')
+async function weatherScenario(browser) {
+  console.log('\n# Live weather (the National Weather Service, through a stand-in for /api/weather)')
+  const hours = Array.from({ length: 6 }, (_, i) => ({ at: new Date(Date.now() + i * 3600_000).toISOString(), tempF: 38 - i, text: i < 3 ? 'Light Rain' : 'Cloudy', kind: i < 3 ? 'rain' : 'clouds', precipPct: i < 3 ? 80 : 10 }))
+  const rain = { now: { tempF: 38, text: 'Light Rain', kind: 'rain', isDay: true }, hours, updatedAt: new Date().toISOString() }
+  let page = await newPhone(browser, { lat: OLD_MAIN_LAWN.lat, lng: OLD_MAIN_LAWN.lng }, { weather: rain })
+  await mapReady(page)
+  await page.waitForSelector('.weather-chip')
+  await page.waitForTimeout(600) // a few frames of rain
+  const look = () =>
+    page.evaluate(() => {
+      const canvas = document.querySelector('.weather-canvas')
+      // Any drawn pixel at all: the rain is falling.
+      const drawn = canvas ? canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data.some((v, i) => i % 4 === 3 && v > 0) : false
+      const overlay = document.querySelector('.weather-overlay')
+      return { chip: document.querySelector('.weather-chip').textContent, kind: overlay?.dataset.kind, night: overlay?.dataset.night ?? null, tint: overlay && getComputedStyle(overlay).backgroundColor, taps: overlay && getComputedStyle(overlay).pointerEvents, drawn }
+    })
+  let w = await look()
+  check('rain in State College: a 🌧️ 38° chip, a rainy tint, and rain falling over the map', w.chip === '🌧️38°' && w.kind === 'rain' && w.tint !== 'rgba(0, 0, 0, 0)' && w.drawn && !w.night, w)
+  check('the weather never takes a tap', w.taps === 'none', w)
+  await page.screenshot({ path: SHOTS + 'weather-rain.png' })
+  await page.click('.weather-chip')
+  const card = (await page.textContent('.weather-card')).replace(/\s+/g, ' ')
+  check('the chip opens the next few hours', /Light Rain, 38°F/.test(card) && (card.match(/°/g) ?? []).length >= 6 && /National Weather Service/.test(card), card)
+  // Not the drop under my own sprite (a tap there opens my name tag).
+  const other = await page.evaluate(() => window.__walkpsuMap.queryRenderedFeatures({ layers: ['drop-points'] }).map((f) => f.properties.id).find((id) => id !== 'center-drop'))
+  await tapFeature(page, 'drop-points', other)
+  await page.waitForSelector('.drop-sheet h3', { timeout: 5000 })
+  check('drops are still tappable through the rain', true)
+  check('no console errors', page.errors.length === 0, page.errors)
+  await page.context().close()
+
+  // A demo link forces the look whatever the sky (and says so).
+  page = await newPhone(browser, { lat: OLD_MAIN_LAWN.lat, lng: OLD_MAIN_LAWN.lng }, { weather: rain, path: '?weather=snow' })
+  await mapReady(page)
+  await page.waitForSelector('.weather-chip')
+  await page.waitForTimeout(600)
+  w = await look()
+  check('?weather=snow shows snow, labeled Demo', /🌨️28°Demo/.test(w.chip) && w.kind === 'snow' && w.drawn, w)
+  await page.screenshot({ path: SHOTS + 'weather-snow.png' })
+  await page.context().close()
+
+  page = await newPhone(browser, { lat: OLD_MAIN_LAWN.lat, lng: OLD_MAIN_LAWN.lng }, { path: '?weather=night' })
+  await mapReady(page)
+  await page.waitForSelector('.weather-chip')
+  w = await look()
+  check('?weather=night dims the map with a moon, and draws nothing falling', /🌙/.test(w.chip) && w.night === 'true' && !w.drawn, w)
+  await page.screenshot({ path: SHOTS + 'weather-night.png' })
+  await page.context().close()
+
+  page = await newPhone(browser, { lat: OLD_MAIN_LAWN.lat, lng: OLD_MAIN_LAWN.lng })
+  await mapReady(page)
+  await page.waitForTimeout(500)
+  check('no weather to be had: no chip and no overlay', !(await page.$('.weather-chip')) && !(await page.$('.weather-overlay')))
+  await page.context().close()
+}
+
+async function assistantScenario(browser) {
+  console.log('\n# Ask WalkPSU (the mock stands in for /api/assistant and Gemini)')
   const page = await newPhone(browser, { lat: OLD_MAIN_LAWN.lat, lng: OLD_MAIN_LAWN.lng })
-  // vite preview doesn't run web/api, so route the app's request to the mock's fixed results.
-  await page.route('**/api/search-events', async (route) => {
-    const res = await fetch(`${MOCK}/__search-events`, { method: 'POST', headers: route.request().headers(), body: route.request().postData() })
+  // vite preview doesn't run web/api, so route the app's request to the mock's fixed answers. The first answer is
+  // held back a moment so the orb can be seen thinking.
+  const sent = []
+  let hold = 2500
+  await page.route('**/api/assistant', async (route) => {
+    sent.push(JSON.parse(route.request().postData()))
+    if (hold) await new Promise((resolve) => setTimeout(resolve, hold))
+    hold = 0
+    const res = await fetch(`${MOCK}/__assistant`, { method: 'POST', headers: route.request().headers(), body: route.request().postData() })
     await route.fulfill({ status: res.status, contentType: 'application/json', body: await res.text() })
   })
   await mapReady(page)
   await page.waitForTimeout(800)
-  const sheetText = async () => (await page.textContent('.search-sheet')).replace(/\s+/g, ' ')
+  const sheetText = async () => (await page.textContent('.assistant-sheet')).replace(/\s+/g, ' ')
+  const lastAnswer = async () => (await page.locator('.assistant-sheet .bubble-ai').last().textContent()).replace(/\s+/g, ' ')
+  const ask = async (text) => {
+    const answers = await page.locator('.assistant-sheet .bubble-ai').count()
+    await page.fill('.assistant-sheet input', text)
+    await page.press('.assistant-sheet input', 'Enter')
+    await page.waitForFunction((n) => document.querySelectorAll('.assistant-sheet .bubble-ai:not(.assistant-thinking)').length > n, answers)
+  }
+  const mapState = () =>
+    page.evaluate(() => ({
+      pill: document.querySelector('.map-top [role="status"]').textContent,
+      pins: window.__walkpsuMap.getSource('drops').serialize().data.features.map((f) => f.properties.id),
+      clear: !!document.querySelector('.map-top [role="status"] .pill-clear'),
+    }))
+  const live = (await (await fetch(`${MOCK}/__state`)).json()).drops.filter((d) => d.status === 'active').length
 
-  await page.click('.search-pill')
-  await page.waitForSelector('.search-sheet .example-chip')
-  const chips = (await page.locator('.search-sheet .example-chip').allTextContents()).map((c) => c.trim())
-  check(
-    'search shows example prompts and category picks',
-    chips.slice(0, 3).join('|') === 'free food|something for CS majors|music tonight' && ['Sports', 'Music', 'Food', 'Arts', 'Games'].every((c) => chips.some((chip) => chip.endsWith(c))),
-    chips,
-  )
-  await page.click('.search-sheet .example-chip:has-text("free food")')
-  await page.waitForSelector('.search-sheet .search-result')
+  const button = await page.evaluate(() => {
+    const b = document.querySelector('.map-top .assistant-button')
+    return b && { text: b.textContent, orb: b.querySelector('.orb')?.dataset.state, search: !!document.querySelector('.search-pill') }
+  })
+  check('the top of the map has the Ask WalkPSU button with a resting orb, not a search bar', /Ask WalkPSU/.test(button?.text) && button.orb === 'idle' && !button.search, button)
+  await page.click('.assistant-button')
+  await page.waitForSelector('.assistant-sheet .example-chip')
+  const chips = (await page.locator('.assistant-sheet .example-chip').allTextContents()).map((c) => c.trim())
+  check('the assistant opens with example questions', chips[0] === 'Free food tonight?' && chips.length === 4, chips)
+
+  await page.click('.assistant-sheet .example-chip:has-text("Free food tonight?")')
+  await page.waitForSelector('.assistant-sheet .assistant-head .orb[data-state="thinking"]', { timeout: 1000 })
+  // The map's button hears about it a render later.
+  await page.waitForSelector('.assistant-button .orb[data-state="thinking"]', { timeout: 1500 }).catch(() => {})
+  const thinking = await page.evaluate(() => ({
+    head: document.querySelector('.assistant-head [role="status"]').textContent,
+    top: document.querySelector('.assistant-button .orb').dataset.state,
+    ring: getComputedStyle(document.querySelector('.assistant-head .orb-ring')).opacity,
+  }))
+  check('while it works, both orbs think (the ring shows) and it says so', thinking.head === 'Thinking…' && thinking.top === 'thinking' && thinking.ring === '1', thinking)
+  await page.waitForSelector('.assistant-sheet .bubble-ai .search-result')
   let text = await sheetText()
-  check('results show title, organization, place, and Gemini’s reason', /Late Night Pancakes.*Library Programming.*Pattee Library.*free pancakes at Pattee/.test(text), text)
+  check('the question shows as my message, then the answer', /Free food tonight\?.*Here’s what I found for you\./.test(text), text)
+  check('results show title, organization, place, and the reason', /Late Night Pancakes.*Library Programming.*Pattee Library.*free pancakes at Pattee/.test(text), text)
   check('an online event is listed with its location and no building', /Virtual Study Hall.*Online/.test(text), text)
   check('matching live drops come first, under "Live on the map"', /Live on the map\s*Lawn Picnic.*Check-in.*Campus events/.test(text), text)
   check('a campus event already listed as a live drop isn’t repeated', (text.match(/Lawn Picnic/g) ?? []).length === 1, text)
-  const narrowed = await page.evaluate(() => ({
-    pill: document.querySelector('.map-top [role="status"]').textContent,
-    pins: window.__walkpsuMap.getSource('drops').serialize().data.features.map((f) => f.properties.id),
-  }))
-  check('the map narrows to the matching drops', /Showing 1 of \d+ · “free food”/.test(narrowed.pill) && JSON.stringify(narrowed.pins) === '["event-drop"]', narrowed)
-  await page.screenshot({ path: SHOTS + 'search-results.png' })
+  check('the orb rests again', (await page.getAttribute('.assistant-head .orb', 'data-state')) === 'idle')
+  const first = sent[0]
+  check(
+    'the request carries the words, the live drops’ titles, and a building number, never coordinates',
+    first.message === 'Free food tonight?' && first.history.length === 0 && first.drops.some((d) => d.title === 'Lawn Picnic') && /^\w+$/.test(first.from) && !/"(lat|lng|latitude|longitude)"/.test(JSON.stringify(first)),
+    first,
+  )
+  let map = await mapState()
+  check('the map narrows to the matching drops', /Showing 1 of \d+ · “Free food tonight\?”/.test(map.pill) && JSON.stringify(map.pins) === '["event-drop"]', map)
+  await page.screenshot({ path: SHOTS + 'assistant-results.png' })
 
-  await page.click('.search-result:has-text("Late Night Pancakes")')
+  await page.click('.assistant-sheet .search-result:has-text("Late Night Pancakes")')
   await page.waitForSelector('.event-sheet h3', { timeout: 5000 })
   await page.waitForTimeout(1200) // the map's glide
   const view = await page.evaluate(() => {
     const map = window.__walkpsuMap
+    const p = map.project([-77.866229, 40.797799])
     return {
       card: document.querySelector('.event-sheet').textContent.replace(/\s+/g, ' '),
       glowing: [...new Set(map.queryRenderedFeatures({ layers: ['buildings-active'] }).map((f) => f.properties.num))],
-      // The glide puts the building above the sheet, so measure from where it's drawn, not the map center.
-      onScreen: (() => {
-        const p = map.project([-77.866229, 40.797799])
-        return p.x > 0 && p.x < 375 && p.y > 0 && p.y < 500
-      })(),
+      onScreen: p.x > 0 && p.x < 375 && p.y > 0 && p.y < 500,
     }
   })
   check('tapping a result opens its card', /Late Night Pancakes.*Library Programming.*Pattee Library.*free pancakes/.test(view.card), view.card)
+  const maps = await page.evaluate(() => {
+    const a = document.querySelector('.event-sheet a.maps-link')
+    return a && { href: a.href, target: a.target, rel: a.rel, text: a.textContent }
+  })
+  check(
+    'the card’s place links to Google Maps at the building, in a new tab',
+    maps?.href === 'https://www.google.com/maps/search/?api=1&query=40.797799%2C-77.866229' && maps.target === '_blank' && /noopener/.test(maps.rel) && /Pattee Library.*Google Maps/.test(maps.text),
+    maps,
+  )
   check('the map flies to the building and lights it up', view.onScreen && view.glowing.includes('0003000'), view)
-  await page.screenshot({ path: SHOTS + 'search-event.png' })
 
-  await page.click('.search-pill')
-  await page.waitForSelector('.search-sheet .search-result')
-  check('reopening keeps the last results', /Late Night Pancakes/.test(await sheetText()))
-  await page.click('.search-result:has-text("Lawn Picnic")')
-  await page.waitForSelector('.drop-sheet:not(.search-sheet):not(.event-sheet) h3:has-text("Lawn Picnic")', { timeout: 5000 })
-  check('a result you can check in at opens the drop’s own card', /Check in/.test(await page.textContent('.drop-sheet:not(.search-sheet):not(.event-sheet)')))
-  // The highlight clears on the map's next repaint, which can lag the card on software WebGL, so wait for it.
-  const glowCleared = await page
-    .waitForFunction(() => !window.__walkpsuMap.queryRenderedFeatures({ layers: ['buildings-active'] }).some((f) => f.properties.num === '0003000'), null, { timeout: 5000 })
-    .then(() => true, () => false)
-  check('the searched building stops glowing once its card closes', glowCleared)
+  // It acts: an RSVP to "the first one", worked out from what it showed.
+  await page.click('.assistant-button')
+  await page.waitForSelector('.assistant-sheet .bubble-me')
+  check('reopening keeps the conversation', /Free food tonight\?.*Late Night Pancakes/.test(await sheetText()))
+  await ask('I’m going to the first one')
+  text = await lastAnswer()
+  const rsvps = (await (await fetch(`${MOCK}/__state`)).json()).eventRsvps
+  check('“I’m going” RSVPs me to the event it showed first', /You’re going to “Late Night Pancakes”.*Going · 1 going.*Undo/.test(text) && rsvps.some((r) => r.event_id === 'e2e-pattee'), { text, rsvps })
+  const turns = sent.at(-1).history
+  check(
+    'the conversation goes back as context: my words and the ids of the events shown, in order',
+    turns.length === 2 && turns[0].role === 'user' && turns[1].role === 'assistant' && JSON.stringify(turns[1].events) === '["e2e-pattee","e2e-linked","e2e-online"]',
+    turns,
+  )
+  await page.screenshot({ path: SHOTS + 'assistant-rsvp.png' })
 
-  await page.click('.search-pill')
-  await page.waitForSelector('.search-sheet input')
-  await page.fill('.search-sheet input', 'zzz')
-  await page.press('.search-sheet input', 'Enter')
-  await page.waitForSelector('.search-sheet :text("Nothing matched")')
-  check('no matches says to try something broader', /Nothing matched — try something broader/.test(await sheetText()))
-  await page.fill('.search-sheet input', 'busy please')
-  await page.press('.search-sheet input', 'Enter')
-  await page.waitForSelector('.search-sheet [role="alert"]')
-  text = await sheetText()
-  check('a busy Gemini shows a friendly error and a retry', /busy/.test(text) && /Try again/.test(text), text)
+  // "Show me": it closes and flies there. (Close the card opened earlier first, so this one is new.)
+  await page.keyboard.press('Escape')
+  await page.waitForSelector('.assistant-sheet', { state: 'detached' })
+  await page.touchscreen.tap(320, 260) // a tap on the map closes the card
+  await page.waitForSelector('.event-sheet', { state: 'detached', timeout: 5000 })
+  await page.click('.assistant-button')
+  await page.fill('.assistant-sheet input', 'Show me where the pancakes are')
+  await page.press('.assistant-sheet input', 'Enter')
+  await page.waitForFunction(() => /Late Night Pancakes/.test(document.querySelector('.event-sheet[data-state="open"] h3')?.textContent ?? ''), null, { timeout: 5000 })
+  check('“show me” closes the assistant and opens the event’s card on the map', !(await page.$('.assistant-sheet[data-state="open"]')))
 
-  // Gemini unavailable: the server's keyword search answers, and the sheet says so.
-  await page.fill('.search-sheet input', 'offline free food')
-  await page.press('.search-sheet input', 'Enter')
-  await page.waitForSelector('.search-sheet .search-mode-note')
-  check('keyword fallback results are labeled', /AI search is unavailable right now, so these are keyword matches/.test(await sheetText()))
 
-  const mapState = () =>
-    page.evaluate(() => ({
-      pill: document.querySelector('.map-top [role="status"]').textContent,
-      pins: window.__walkpsuMap.getSource('drops').serialize().data.features.length,
-      clear: !!document.querySelector('.pill-clear'),
-    }))
-  const live = (await (await fetch(`${MOCK}/__state`)).json()).drops.filter((d) => d.status === 'active').length
+  await page.click('.assistant-button')
+  await page.waitForSelector('.assistant-sheet input')
+  await ask('zzz')
+  check('nothing found says to try something broader', /couldn’t find anything.*broader/.test(await lastAnswer()))
+  await page.fill('.assistant-sheet input', 'busy please')
+  await page.press('.assistant-sheet input', 'Enter')
+  await page.waitForSelector('.assistant-sheet [role="alert"]')
+  text = await lastAnswer()
+  check('a busy server shows a friendly error and a retry', /busy/.test(text) && /Try again/.test(text), text)
+  await ask('offline free food')
+  check('a keyword answer is labeled', /The AI is unavailable right now, so I went by your words/.test(await lastAnswer()))
+  await page.screenshot({ path: SHOTS + 'assistant-chat.png' })
 
   // A search with no matching drops ("zzz") leaves every drop on the map instead of emptying it.
-  await page.fill('.search-sheet input', 'zzz')
-  await page.press('.search-sheet input', 'Enter')
-  await page.waitForSelector('.search-sheet :text("Nothing matched")')
+  await ask('zzz')
   await page.keyboard.press('Escape')
   await page.waitForTimeout(700)
-  let map = await mapState()
-  check('a search that matched no live drops leaves every drop on the map', /live drops?$/.test(map.pill) && map.pins === live && !map.clear, { map, live })
+  map = await mapState()
+  check('an answer that matched no live drops leaves every drop on the map', /live drops?$/.test(map.pill) && map.pins.length === live && !map.clear, { map, live })
 
-  // A narrowing search, then the ✕ in the status pill brings every drop back.
-  await page.click('.search-pill')
-  await page.waitForSelector('.search-sheet input')
-  await page.fill('.search-sheet input', 'free food')
-  await page.press('.search-sheet input', 'Enter')
-  await page.waitForSelector('.search-sheet .search-result')
+  // A narrowing answer, then the ✕ in the status pill brings every drop back.
+  await page.click('.assistant-button')
+  await page.waitForSelector('.assistant-sheet input')
+  await ask('free food please')
   await page.keyboard.press('Escape')
   await page.waitForTimeout(700)
   check('the pill shows the narrowed map', /Showing 1 of/.test((await mapState()).pill))
   await page.click('.pill-clear')
   await page.waitForTimeout(300)
   map = await mapState()
-  check('clearing the search shows every drop again', /live drops?$/.test(map.pill) && map.pins === live, { map, live })
+  check('clearing it shows every drop again', /live drops?$/.test(map.pill) && map.pins.length === live, { map, live })
+
+  await page.click('.assistant-button')
+  await page.waitForSelector('.assistant-sheet .assistant-new')
+  await page.click('.assistant-sheet .assistant-new')
+  await page.waitForSelector('.assistant-sheet .example-chip')
+  check('“New chat” starts over', (await page.locator('.assistant-sheet .bubble').count()) === 0)
   // The 503 from the stand-in is expected; anything else isn't.
-  check('no console errors', page.errors.filter((e) => !/503 POST .*api\/search-events/.test(e)).length === 0, page.errors)
+  check('no console errors', page.errors.filter((e) => !/503 POST .*api\/assistant/.test(e)).length === 0, page.errors)
+  await page.context().close()
+}
+
+async function planScenario(browser) {
+  console.log('\n# Planning a walk by asking (the mock stands in for /api/assistant and Gemini)')
+  const page = await newPhone(browser, { lat: OLD_MAIN_LAWN.lat, lng: OLD_MAIN_LAWN.lng })
+  const sent = []
+  await page.route('**/api/assistant', async (route) => {
+    sent.push(JSON.parse(route.request().postData()))
+    const res = await fetch(`${MOCK}/__assistant`, { method: 'POST', headers: route.request().headers(), body: route.request().postData() })
+    await route.fulfill({ status: res.status, contentType: 'application/json', body: await res.text() })
+  })
+  await mapReady(page)
+  await page.waitForTimeout(800)
+  const lastAnswer = async () => (await page.locator('.assistant-sheet .bubble-ai').last().textContent()).replace(/\s+/g, ' ')
+  const ask = async (text) => {
+    const answers = await page.locator('.assistant-sheet .bubble-ai:not(.assistant-thinking)').count()
+    await page.fill('.assistant-sheet input', text)
+    await page.press('.assistant-sheet input', 'Enter')
+    await page.waitForFunction((n) => document.querySelectorAll('.assistant-sheet .bubble-ai:not(.assistant-thinking)').length > n, answers)
+  }
+  const mapState = () =>
+    page.evaluate(() => ({
+      pill: document.querySelector('.map-top [role="status"]').textContent,
+      line: window.__walkpsuMap.getSource('plan-route').serialize().data.features.map((f) => f.geometry.coordinates.length),
+      markers: [...document.querySelectorAll('.plan-marker')].map((m) => m.textContent),
+    }))
+
+  await page.click('.assistant-button')
+  await page.waitForSelector('.assistant-sheet .example-chip')
+  const sheet = (await page.textContent('.assistant-sheet')).replace(/\s+/g, ' ')
+  check('there’s no separate “Plan my day”: planning is something you ask for', !(await page.$('.plan-nudge')) && !/Plan my day/.test(sheet) && /I’m free 2–6, plan it/.test(sheet), sheet)
+
+  await page.click('.assistant-sheet .example-chip:has-text("I’m free 2–6, plan it")')
+  await page.waitForSelector('.assistant-sheet .plan-stop')
+  let text = await lastAnswer()
+  check('the plan shows the window, stops, and walking total', /2:00 – 6:00 PM today/.test(text) && /2 stops · 11 min walking · 820 m/.test(text), text)
+  check('stops are numbered, in order, each with its time, building, and reason', /1\s*Late Night Pancakes.*Pattee Library.*pancakes first.*2\s*Lawn Picnic.*Old Main.*then a picnic/.test(text), text)
+  check('the walk between stops is shown, from my building', /5 min walk · 390 m from Mock Hall/.test(text) && /6 min walk · 430 m/.test(text), text)
+  check('a stop you can check in at says so', /Lawn Picnic.*Check in here/.test(text), text)
+  check('the app sends the words and a building number, never coordinates', sent.length === 1 && sent[0].message === 'I’m free 2–6, plan it' && /^\w+$/.test(sent[0].from) && !/\d+\.\d{3,}/.test(JSON.stringify(sent[0])), sent)
+  await page.screenshot({ path: SHOTS + 'plan-chat.png' })
+
+  await page.click('.assistant-sheet .button:has-text("Show on map")')
+  await page.waitForTimeout(1500) // the sheet closing and the map framing the route
+  let map = await mapState()
+  check('the route is drawn from me through each stop', JSON.stringify(map.line) === '[3]', map)
+  check('numbered markers sit on each stop', JSON.stringify(map.markers) === '["1","2"]', map)
+  check('the status pill shows the plan', /Your plan · 2 stops/.test(map.pill), map)
+  const framed = await page.evaluate(() =>
+    [[-77.866229, 40.797799], [-77.862804, 40.796443]].every((ll) => {
+      const p = window.__walkpsuMap.project(ll)
+      return p.x > 0 && p.x < 375 && p.y > 100 && p.y < 812
+    }),
+  )
+  check('the map frames every stop', framed)
+  await page.screenshot({ path: SHOTS + 'plan-map.png' })
+
+  await page.click('.plan-marker:has-text("1")')
+  await page.waitForSelector('.event-sheet h3:has-text("Late Night Pancakes")', { timeout: 5000 })
+  check('tapping a stop’s marker opens its event card', true)
+  await page.keyboard.press('Escape')
+  await page.waitForTimeout(600)
+
+  await page.click('.plan-pill-open')
+  await page.waitForSelector('.assistant-sheet .plan-stop')
+  check('the pill reopens the chat with the plan', /Late Night Pancakes/.test(await lastAnswer()))
+  await page.click('.assistant-sheet .plan-stop:has-text("Lawn Picnic")')
+  await page.waitForSelector('.drop-sheet:not(.search-sheet):not(.event-sheet) h3:has-text("Lawn Picnic")', { timeout: 5000 })
+  check('a stop that is a live drop opens the drop’s card', /Check in/.test(await page.textContent('.drop-sheet:not(.search-sheet):not(.event-sheet)')))
+
+  await page.click('.plan-pill .pill-clear')
+  await page.waitForTimeout(400)
+  map = await mapState()
+  check('clearing the plan removes the route and markers', JSON.stringify(map.line) === '[]' && map.markers.length === 0 && /live drops?$/.test(map.pill), map)
+
+  await page.click('.assistant-button')
+  await page.waitForSelector('.assistant-sheet input')
+  await ask('zzz plan 2-6')
+  text = await lastAnswer()
+  check('nothing fits: says so, and how to widen it, with no route', /Nothing on campus fits that time.*another day/.test(text) && !/Show on map/.test(text), text)
+  await ask('offline plan 2-6')
+  check('a keyword plan is labeled', /The AI is unavailable right now/.test(await lastAnswer()))
+
+  // A start they name ("done at Willard at 2"): the timeline and the map start there, not where the phone is.
+  await ask('done with classes at Willard at 2, plan it')
+  text = await lastAnswer()
+  check('a named start heads the plan', /Start at Willard \(Joseph M\) · \d/.test(text) && /5 min walk · 390 m/.test(text), text)
+  await page.locator('.assistant-sheet .button:has-text("Show on map")').last().click()
+  await page.waitForTimeout(1500)
+  map = await mapState()
+  const start = await page.evaluate(() => window.__walkpsuMap.getSource('plan-route').serialize().data.features[0]?.geometry.coordinates[0])
+  check('…the route starts at Willard, with a Start pin and the numbered stops', JSON.stringify(start) === '[-77.864627,40.79568]' && JSON.stringify([...map.markers].sort()) === '["1","2","Start"]', { start, map })
+  await page.screenshot({ path: SHOTS + 'plan-start.png' })
+  check('no console errors', page.errors.length === 0, page.errors)
   await page.context().close()
 }
 
@@ -429,9 +636,9 @@ async function campusEventsScenario(browser) {
   await page.waitForFunction(() => document.querySelector('.going-count')?.textContent === 'Be the first to go')
   check('with its own count', true)
 
-  await page.click('.search-pill')
+  await page.click('.assistant-button')
   await page.waitForSelector('.search-sheet .search-result')
-  // A section of the search sheet by its heading: { titles, text }.
+  // A section of the assistant's sheet by its heading: { titles, text }.
   const sheetSection = (heading) =>
     page.evaluate((heading) => {
       const s = [...document.querySelectorAll('.search-sheet section')].find((x) => x.querySelector('h4')?.textContent === heading)
@@ -439,7 +646,7 @@ async function campusEventsScenario(browser) {
     }, heading)
   const comingUp = await sheetSection('Coming up on campus')
   check(
-    'the search sheet lists upcoming events, soonest first, without long exhibits',
+    'before a question, the assistant lists upcoming events, soonest first, without long exhibits',
     JSON.stringify(comingUp?.titles) === JSON.stringify(['Lawn Picnic', 'Chemistry Club Social', 'Virtual Hangout', 'Debate Society', 'Physics Study Night', 'Next Month Gala']),
     comingUp,
   )
@@ -466,7 +673,7 @@ async function campusEventsScenario(browser) {
 
   await page.click('.bottom-nav a[href="/"]')
   await mapReady(page)
-  await page.click('.search-pill')
+  await page.click('.assistant-button')
   await page.waitForSelector('.search-sheet .search-result')
   const picks = await sheetSection('For you')
   check('For you puts the best match first: Social plus the Chemistry major', picks?.titles[0] === 'Chemistry Club Social' && /Chemistry Club Social.*For you: Social, Chemistry/.test(picks.text), picks)
@@ -568,8 +775,11 @@ async function clubsScenario(browser) {
     await route.fulfill({ status: res.status, contentType: 'application/json', body: await res.text() })
   })
   await page.click('.bottom-nav a[href="/clubs"]')
-  await page.waitForSelector('.club-link:has-text("Chess Club")')
-  check('the Clubs tab lists the club I run', /You run this club/.test(await page.textContent('.club-link:has-text("Chess Club")')))
+  // The row appears before its role line loads, so wait for both.
+  const listed = await page
+    .waitForSelector('.club-link:has-text("Chess Club"):has-text("You run this club")', { timeout: 10_000 })
+    .then(() => true, () => false)
+  check('the Clubs tab lists the club I run', listed)
   await page.click('.club-link:has-text("Chess Club")')
   await page.waitForSelector('.retention-rate')
   await page.waitForSelector('.suggestion')
@@ -608,18 +818,106 @@ async function clubsScenario(browser) {
   check('a wrong code is refused', /doesn't match/.test(await guest.textContent('main')))
   check('no console errors', page.errors.length === 0 && guest.errors.filter((e) => !/400 POST .*check_in_event/.test(e)).length === 0, [...page.errors, ...guest.errors])
   await guest.context().close()
+
+  // Add an event from a flyer: the mock stands in for the flyer reader, and nobody sees the event until an admin
+  // approves it. Any small photo will do (the stand-in reads every photo the same way).
+  const flyerRequests = []
+  await page.route('**/api/read-flyer', async (route) => {
+    flyerRequests.push(JSON.parse(route.request().postData()))
+    const res = await fetch(`${MOCK}/__read-flyer`, { method: 'POST', headers: route.request().headers(), body: route.request().postData() })
+    await route.fulfill({ status: res.status, contentType: 'application/json', body: await res.text() })
+  })
+  const photo = await page.screenshot({ type: 'jpeg', clip: { x: 0, y: 0, width: 120, height: 160 } })
+  await page.click('.flyer-add')
+  await page.waitForSelector('.flyer-sheet .flyer-snap')
+  await page.setInputFiles('.flyer-sheet input[type="file"]', { name: 'flyer.jpg', mimeType: 'image/jpeg', buffer: photo })
+  await page.waitForSelector('.flyer-sheet .flyer-form', { timeout: 10_000 })
+  const form = await page.evaluate(() => {
+    const sheet = document.querySelector('.flyer-sheet')
+    const inputs = [...sheet.querySelectorAll('input.input')].map((i) => i.value)
+    return {
+      inputs,
+      building: sheet.querySelector('.flyer-building')?.textContent ?? null,
+      food: sheet.querySelector('.flyer-perk input')?.checked,
+      type: sheet.querySelector('select').value,
+      text: sheet.textContent.replace(/\s+/g, ' '),
+      photo: !!sheet.querySelector('img.flyer-photo'),
+    }
+  })
+  const tomorrow = new Date(Date.now() + 24 * 3600_000)
+  const ymd = `${tomorrow.getFullYear()}-${String(tomorrow.getMonth() + 1).padStart(2, '0')}-${String(tomorrow.getDate()).padStart(2, '0')}`
+  check(
+    'a flyer fills in the event: title, date, times, place, map building, type, and free food',
+    JSON.stringify(form.inputs) === JSON.stringify(['Blitz Chess Night', ymd, '19:00', '21:00', 'HUB 233']) && /Hetzel Union Building/.test(form.building) && form.food === true && form.type === 'Social',
+    form,
+  )
+  check('…next to the photo, saying Gemini read it and what to double-check', form.photo && /Read by Gemini\. Check every field/.test(form.text) && /No end time on the flyer/.test(form.text), form.text)
+  const sentFlyer = flyerRequests[0]
+  check('the photo is shrunk on the phone and sent with the club, nothing else', sentFlyer?.organization === 'Chess Club' && sentFlyer.type === 'image/jpeg' && sentFlyer.image.length > 200 && Object.keys(sentFlyer).sort().join() === 'image,organization,type', sentFlyer && { ...sentFlyer, image: sentFlyer.image.length })
+  await page.screenshot({ path: SHOTS + 'flyer-form.png' })
+
+  await page.fill('.flyer-sheet input.input >> nth=0', 'Blitz Chess Night (all levels)')
+  await page.click('.flyer-sheet button:has-text("Send for approval")')
+  await page.waitForSelector('.flyer-sheet .flyer-sent')
+  const submission = mock.db.clubEventSubmissions.at(-1)
+  check(
+    'the organizer’s edits are sent for approval (in State College time)',
+    submission?.status === 'pending' && submission.title === 'Blitz Chess Night (all levels)' && submission.building?.num === '0005000' && JSON.stringify(submission.benefits) === '["Free Food"]' && new Date(submission.starts_at).getHours() === 19 && Date.parse(submission.ends_at) - Date.parse(submission.starts_at) === 2 * 3600_000,
+    submission,
+  )
+  check('…and nobody sees it yet', !mock.db.discoverEvents.some((e) => e.title.startsWith('Blitz Chess Night')))
+  await page.keyboard.press('Escape')
+  await page.waitForSelector('.club-submission:has-text("Blitz Chess Night")', { timeout: 5000 })
+  check('the dashboard lists it as waiting', /Waiting/.test(await page.textContent('.club-submission:has-text("Blitz Chess Night")')))
+  await page.screenshot({ path: SHOTS + 'flyer-waiting.png', fullPage: true })
+
+  await page.goto(`${BASE}/admin`)
+  await page.waitForSelector('.club-event-review:has-text("Blitz Chess Night")', { timeout: 10_000 })
+  const review = (await page.textContent('.club-event-review:has-text("Blitz Chess Night")')).replace(/\s+/g, ' ')
+  check('admins see the event to approve: club, type, perks, when, where, and who sent it', /Chess Club · Social · Free Food/.test(review) && /Hetzel Union Building \(Ralph Dorn\) \(HUB 233\)/.test(review) && /Sent by Rayhan/.test(review), review)
+  await page.locator('.club-event-review:has-text("Blitz Chess Night")').screenshot({ path: SHOTS + 'flyer-review.png' })
+  await page.click('.club-event-review:has-text("Blitz Chess Night") button.primary')
+  await page.waitForSelector('main :text("No club events waiting.")', { timeout: 5000 })
+  const published = mock.db.discoverEvents.find((e) => e.id === `club-${submission.id}`)
+  check('approving puts it among campus events, marked as a club event', published?.source === 'club' && published.title === 'Blitz Chess Night (all levels)', published)
+  await page.click('.bottom-nav a[href="/"]')
+  await mapReady(page)
+  const pinned = await page
+    .waitForFunction(() => window.__walkpsuMap.getSource('events')?.serialize().data.features.some((f) => f.properties.num === '0005000'), null, { timeout: 10_000 })
+    .then(() => true, () => false)
+  check('…and on the map, with a pin at its building', pinned)
+  check('no console errors after adding an event', page.errors.length === 0, page.errors)
   await page.context().close()
 }
 
 async function meetupScenario(browser) {
   console.log('\n# Meetups and clearing drops (runs last: it clears the HUB check-in)')
   const page = await newPhone(browser, { lat: OLD_MAIN_LAWN.lat - 40 / M_PER_DEG_LAT, lng: OLD_MAIN_LAWN.lng })
+  // vite preview doesn't run web/api: the mock stands in for the safety check.
+  const screened = []
+  await page.route('**/api/screen-meetup', async (route) => {
+    screened.push(JSON.parse(route.request().postData()))
+    const res = await fetch(`${MOCK}/__screen-meetup`, { method: 'POST', headers: route.request().headers(), body: route.request().postData() })
+    await route.fulfill({ status: res.status, contentType: 'application/json', body: await res.text() })
+  })
   await mapReady(page)
   await page.waitForTimeout(1000)
   await page.click('.meetup-fab')
   await page.waitForSelector('.meetup-sheet input')
   check('Pin button waits for text', await page.isDisabled('.meetup-sheet button.primary'))
+
+  // The safety check: a refused post says why, pins nothing, and editing the text clears it.
+  const meetupsBefore = (await (await fetch(`${MOCK}/__state`)).json()).drops.filter((d) => d.type === 'meetup').length
+  await page.fill('.meetup-sheet input', 'Selling textbooks, venmo me')
+  await page.click('.meetup-sheet button.primary')
+  await page.waitForSelector('.meetup-sheet .meetup-refused')
+  const refusal = await page.textContent('.meetup-sheet .meetup-refused')
+  const meetupsAfter = (await (await fetch(`${MOCK}/__state`)).json()).drops.filter((d) => d.type === 'meetup').length
+  check('a post the safety check refuses says why and pins nothing', /aren’t for selling/.test(refusal) && meetupsAfter === meetupsBefore && (await page.isDisabled('.meetup-sheet button.primary')), { refusal, meetupsBefore, meetupsAfter })
+  check('only the text is sent to be checked, never where', JSON.stringify(screened) === '[{"text":"Selling textbooks, venmo me"}]', screened)
+  await page.screenshot({ path: SHOTS + 'meetup-refused.png' })
   await page.fill('.meetup-sheet input', 'Volleyball on the lawn, come play!')
+  check('editing the text clears the refusal', !(await page.$('.meetup-sheet .meetup-refused')))
   await page.click('.meetup-sheet .segment:has-text("30 min")')
   await page.screenshot({ path: SHOTS + 'meetup-compose.png' })
   await page.click('.meetup-sheet button.primary')
@@ -666,7 +964,9 @@ const browser = await chromium.launch({
 })
 try {
   await mapScenario(browser)
-  await searchScenario(browser)
+  await weatherScenario(browser)
+  await assistantScenario(browser)
+  await planScenario(browser)
   await campusEventsScenario(browser)
   await clubsScenario(browser)
   await meetupScenario(browser)

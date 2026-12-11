@@ -2,6 +2,7 @@
 // ask, interest counts (RSVPs plus profile matches, counts only), Gemini's suggestions checked and cleaned, and the
 // numbers-only fallback when Gemini is out or unconfigured. Gemini never sees anything about a player.
 import { MOCK_PORT, SERVICE_ROLE_KEY, startMockSupabase } from '../mock/supabase.mjs'
+import { addDays, atLocal, local } from '../../api/_planRoute.ts'
 
 const MOCK = `http://localhost:${MOCK_PORT}`
 Object.assign(process.env, { VITE_SUPABASE_URL: MOCK, VITE_SUPABASE_ANON_KEY: 'mock', SUPABASE_SERVICE_ROLE_KEY: SERVICE_ROLE_KEY, GEMINI_API_KEY: 'test-gemini-key' })
@@ -60,7 +61,8 @@ try {
   await call('rpc/sync_discover_events', {
     p_complete: true,
     p_events: [
-      event('past', 'Chess Night', at(-7)),
+      // 7 PM a week ago, State College time: a slot the ideas consider, whatever time the test runs.
+      event('past', 'Chess Night', new Date(atLocal(addDays(local(Date.now()).date, -7), 19 * 60)).toISOString()),
       event('soon', 'Chess Night II', at(3), OSMOND, { benefits: ['Free Food'] }),
       event('later', 'Chess Strategy Lecture', at(5), null, { theme: 'ThoughtfulLearning' }),
       { ...event('other', 'Go Tournament', at(3)), organization: 'Go Club' },

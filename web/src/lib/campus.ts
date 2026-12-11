@@ -20,6 +20,22 @@ export const EVENT_THEMES: Record<string, { label: string; color: string; hint: 
 export const EVENT_PIN = '#1e407c'
 export const eventTheme = (theme: string | null) => (theme && EVENT_THEMES[theme]) || { label: theme ?? 'Campus event', color: EVENT_PIN, hint: '' }
 
+/** Locations that aren't a place you can walk to. */
+const NOT_A_PLACE = /\b(online|virtual|zoom|teams|webex|tba|tbd|various locations|register|location information)\b|https?:\/\//i
+
+/**
+ * A Google Maps link to where an event is, or null when it isn't somewhere physical (online, TBA, "register for the
+ * location"). An event placed on a campus building uses the building's own point; any other place is searched by
+ * its text in State College.
+ */
+export function mapsLink(event: { location: string | null; building: { lat: number; lng: number } | null }) {
+  const text = event.location?.trim() ?? ''
+  if (!event.building && (!text || NOT_A_PLACE.test(text))) return null
+  if (event.building && NOT_A_PLACE.test(text)) return null
+  const query = event.building ? `${event.building.lat},${event.building.lng}` : /state college|university park|\bpa\b/i.test(text) ? text : `${text}, State College, PA`
+  return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(query)}`
+}
+
 export const DROP_TYPES = {
   checkin: { label: 'Check-in', color: '#0891b2' },
   meetup: { label: 'Meetup', color: '#65a30d' },
@@ -30,4 +46,7 @@ export const BUILDING_NICKNAMES: Record<string, string> = {
   '0005000': 'HUB-Robeson Center',
   '0045000': 'Bryce Jordan Center BJC',
   '0039000': 'IST Building',
+  '0801000': 'Rec Hall',
+  '0116000': 'Ag Sci',
+  '0038000': 'Life Sciences',
 }

@@ -1,18 +1,20 @@
-import type { FeatureCollection, Point, Polygon } from 'geojson'
-import { useEffect, useMemo, useState } from 'react'
-import { Layer, Popup, Source, useMap, type MapLayerMouseEvent } from 'react-map-gl/maplibre'
+import type { FeatureCollection, LineString, Point, Polygon } from 'geojson'
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { Layer, Marker, Popup, Source, useMap, type MapLayerMouseEvent } from 'react-map-gl/maplibre'
+import AssistantOrb, { type OrbState } from '../components/AssistantOrb'
+import AssistantSheet from '../components/AssistantSheet'
 import Avatar from '../components/Avatar'
 import CampusMap from '../components/CampusMap'
 import DropSheet from '../components/DropSheet'
 import EventReminders from '../components/EventReminders'
 import EventSheet from '../components/EventSheet'
-import { CrossIcon, InfoIcon, PlusIcon, SearchIcon } from '../components/icons'
+import { CrossIcon, InfoIcon, PlusIcon, RouteIcon } from '../components/icons'
 import MapKeySheet from '../components/MapKeySheet'
 import MeetupSheet from '../components/MeetupSheet'
 import PlayerSprite from '../components/PlayerSprite'
-import SearchSheet from '../components/SearchSheet'
 import WalkLayers from '../components/WalkLayers'
-import type { EventResult } from '../lib/api'
+import WeatherLayer from '../components/WeatherLayer'
+import type { EventResult, PlanAnswer } from '../lib/api'
 import { DROP_TYPES, eventTheme } from '../lib/campus'
 import type { DropRow } from '../lib/database.types'
 import { distanceM } from '../lib/geo'
@@ -47,6 +49,25 @@ function FlyTo({ target }: { target: { lng: number; lat: number } | null }) {
   }, [map, target])
   return null
 }
+
+/** Frames a planned route each time `points` changes: every stop in view, above the bottom of the screen. */
+function FitTo({ points }: { points: [number, number][] | null }) {
+  const { current: map } = useMap()
+  useEffect(() => {
+    if (!map || !points?.length) return
+    const lngs = points.map((p) => p[0])
+    const lats = points.map((p) => p[1])
+    map.getMap().fitBounds(
+      [
+        [Math.min(...lngs), Math.min(...lats)],
+        [Math.max(...lngs), Math.max(...lats)],
+      ],
+      { padding: { top: 170, bottom: 140, left: 60, right: 60 }, maxZoom: 17, duration: 900 },
+    )
+  }, [map, points])
+  return null
+}
+const EMPTY_LINE: FeatureCollection<LineString> = { type: 'FeatureCollection', features: [] }
 /** Layers whose features open a drop's sheet. */
 const DROP_LAYERS = ['drop-points']
 /** Tappable layers, drops first: a drop pin wins over an event pin it overlaps. */
@@ -66,13 +87,19 @@ function MapPage() {
   // The sheet keeps its drop while it slides away, so closing never flashes empty content.
   const [sheet, setSheet] = useState<{ drop: DropRow; open: boolean } | null>(null)
   const [composing, setComposing] = useState(false)
+  // Ask WalkPSU: its sheet, and what its orb is doing (thinking or talking can outlast the sheet).
   const [searching, setSearching] = useState(false)
+  const [orb, setOrb] = useState<OrbState>('idle')
+  const onOrb = useCallback((state: OrbState) => setOrb(state), [])
   const [showingKey, setShowingKey] = useState(false)
   // A searched event's card; like `sheet`, it keeps its event while sliding away.
   const [event, setEvent] = useState<{ event: EventResult; open: boolean } | null>(null)
   const [flyTarget, setFlyTarget] = useState<{ lng: number; lat: number } | null>(null)
   // Set while a search narrows the map to the drops Gemini picked.
   const [filter, setFilter] = useState<{ query: string; ids: ReadonlySet<string> } | null>(null)
+  // A walk Ask WalkPSU planned (drawn on the map until cleared), and the route to frame.
+  const [plan, setPlan] = useState<PlanAnswer | null>(null)
+  const [fitTarget, setFitTarget] = useState<[number, number][] | null>(null)
 
   const here = position?.coords
   const distanceTo = (d: DropRow) => (here ? distanceM(here.latitude, here.longitude, d.lat, d.lng) : null)
@@ -138,6 +165,27 @@ function MapPage() {
     }),
     [eventsByBuilding],
   )
+  // The planned walk: from where it starts (a building I named, or where I am) through each stop, in order.
+  const planStops = useMemo(() => (plan?.stops ?? []).filter((s) => s.event.building), [plan])
+  const planStart = plan?.from?.said ? plan.from : null
+  const routePoints = useMemo<[number, number][]>(
+    () => [
+      ...(planStart
+        ? [[planStart.lng, planStart.lat] as [number, number]]
+        : plan?.from
+          ? [here ? ([here.longitude, here.latitude] as [number, number]) : ([plan.from.lng, plan.from.lat] as [number, number])]
+          : []),
+      ...planStops.map((s) => [s.event.building!.lng, s.event.building!.lat] as [number, number]),
+    ],
+    // Only when the plan changes: the line starts where I was when it was drawn, not chasing every GPS fix.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [planStops],
+  )
+  const routeLine = useMemo<FeatureCollection<LineString>>(
+    () =>
+      routePoints.length < 2 ? EMPTY_LINE : { type: 'FeatureCollection', features: [{ type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: routePoints } }] },
+    [routePoints],
+  )
   // Everyone on the map as sprites; me last so my sprite draws on top.
   const sprites = useMemo<LivePlayer[]>(
     () => [
@@ -164,7 +212,7 @@ function MapPage() {
 
   const pickEvent = (result: EventResult, drop: DropRow | undefined) => {
     setSearching(false)
-    // After the search sheet has slid away (Vaul's close takes 0.5 s), so the sheets don't overlap.
+    // After the assistant's sheet has slid away (Vaul's close takes 0.5 s), so the sheets don't overlap.
     setTimeout(() => {
       closeSheet()
       closeEvent()
@@ -176,6 +224,21 @@ function MapPage() {
         if (result.building) setFlyTarget({ lng: result.building.lng, lat: result.building.lat })
       }
     }, SHEET_CLOSE_MS)
+  }
+
+  /** Opens an event's card (or its seeded drop's) and glides there: for events picked off the map's own pins. */
+  const showEvent = (shown: EventResult) => {
+    setSelectedPlayerId(null)
+    closeSheet()
+    closeEvent()
+    const drop = dropForEvent(shown.id)
+    if (drop) {
+      setSheet({ drop, open: true })
+      setFlyTarget({ lng: drop.lng, lat: drop.lat })
+    } else {
+      setEvent({ event: shown, open: true })
+      if (shown.building) setFlyTarget({ lng: shown.building.lng, lat: shown.building.lat })
+    }
   }
 
   const onClick = (e: MapLayerMouseEvent) => {
@@ -218,6 +281,15 @@ function MapPage() {
             paint={{ 'circle-radius': 9, 'circle-color': ['get', 'color'], 'circle-stroke-color': '#ffffff', 'circle-stroke-width': 2.5 }}
           />
         </Source>
+        {/* The planned walk: over the event pins, under drops. Always mounted (empty without a plan), so it keeps its place. */}
+        <Source id="plan-route" type="geojson" data={routeLine}>
+          <Layer
+            id="plan-route-line"
+            type="line"
+            layout={{ 'line-cap': 'round', 'line-join': 'round' }}
+            paint={{ 'line-color': '#2563eb', 'line-width': 4.5, 'line-opacity': 0.85, 'line-dasharray': [0.2, 1.8] }}
+          />
+        </Source>
         <Source id="claim-circles" type="geojson" data={circles}>
           <Layer
             id="claim-circles-fill"
@@ -234,6 +306,31 @@ function MapPage() {
             paint={{ 'circle-radius': 11, 'circle-color': ['get', 'color'], 'circle-stroke-color': '#ffffff', 'circle-stroke-width': 3 }}
           />
         </Source>
+        <FitTo points={fitTarget} />
+        {planStart && planStops.length > 0 && (
+          <Marker longitude={planStart.lng} latitude={planStart.lat} anchor="center">
+            <span className="plan-marker plan-start-marker" role="img" aria-label={`Start: ${planStart.name}`}>
+              <span className="plan-marker-badge">Start</span>
+            </span>
+          </Marker>
+        )}
+        {planStops.map((stop, i) => (
+          <Marker
+            key={stop.event.id}
+            longitude={stop.event.building!.lng}
+            latitude={stop.event.building!.lat}
+            anchor="center"
+            onClick={(e) => {
+              // Not a map tap: that would close the card this opens.
+              e.originalEvent.stopPropagation()
+              showEvent(stop.event)
+            }}
+          >
+            <button type="button" className="plan-marker" aria-label={`Stop ${i + 1}: ${stop.event.title}`}>
+              <span className="plan-marker-badge">{i + 1}</span>
+            </button>
+          </Marker>
+        ))}
         {sprites.map((p) => (
           <PlayerSprite
             key={p.playerId}
@@ -259,26 +356,43 @@ function MapPage() {
           </Popup>
         )}
       </CampusMap>
+      <WeatherLayer />
       <div className="map-top">
-        <button type="button" className="map-pill glass search-pill" onClick={() => setSearching(true)}>
-          <SearchIcon size={18} />
-          Find events you’d like…
+        <button type="button" className="map-pill glass assistant-button" onClick={() => setSearching(true)} aria-label="Ask WalkPSU">
+          <AssistantOrb state={orb} size={34} />
+          <span className="assistant-button-text">
+            <strong>Ask WalkPSU</strong>
+            <span className="muted">{orb === 'thinking' ? 'Thinking…' : orb === 'speaking' ? 'Talking…' : orb === 'listening' ? 'Listening…' : 'Events, plans, RSVPs'}</span>
+          </span>
         </button>
-        <span className="map-pill glass" role="status">
-          <span className="live-dot" data-off={shown.length === 0 || undefined} aria-hidden />
-          {filter
-            ? shown.length === 0
-              ? `No drops match “${filter.query}”`
-              : `Showing ${shown.length} of ${drops.length} · “${filter.query}”`
-            : drops.length === 0
-              ? 'No live drops'
-              : `${drops.length} live ${drops.length === 1 ? 'drop' : 'drops'}`}
-          {filter && (
-            <button type="button" className="pill-clear" aria-label="Show all drops" onClick={() => setFilter(null)}>
+        {plan && !filter ? (
+          // A plan on the map: tap to see it again in the chat, ✕ to clear it. (A search's filter, if any, says so instead.)
+          <span className="map-pill glass plan-pill" role="status">
+            <button type="button" className="plan-pill-open" onClick={() => setSearching(true)}>
+              <RouteIcon size={18} />
+              Your plan · {plan.stops.length} {plan.stops.length === 1 ? 'stop' : 'stops'}
+            </button>
+            <button type="button" className="pill-clear" aria-label="Clear the plan" onClick={() => setPlan(null)}>
               <CrossIcon size={14} />
             </button>
-          )}
-        </span>
+          </span>
+        ) : (
+          <span className="map-pill glass" role="status">
+            <span className="live-dot" data-off={shown.length === 0 || undefined} aria-hidden />
+            {filter
+              ? shown.length === 0
+                ? `No drops match “${filter.query}”`
+                : `Showing ${shown.length} of ${drops.length} · “${filter.query.length > 24 ? `${filter.query.slice(0, 23)}…` : filter.query}”`
+              : drops.length === 0
+                ? 'No live drops'
+                : `${drops.length} live ${drops.length === 1 ? 'drop' : 'drops'}`}
+            {filter && (
+              <button type="button" className="pill-clear" aria-label="Show all drops" onClick={() => setFilter(null)}>
+                <CrossIcon size={14} />
+              </button>
+            )}
+          </span>
+        )}
         {error && <div className="map-banner glass error">{error}</div>}
       </div>
       <button
@@ -295,27 +409,12 @@ function MapPage() {
         <InfoIcon size={22} />
       </button>
       <MapKeySheet open={showingKey} onOpenChange={setShowingKey} />
-      <EventReminders
-        events={upcoming}
-        onShow={(reminded) => {
-          setSelectedPlayerId(null)
-          closeSheet()
-          closeEvent()
-          const drop = dropForEvent(reminded.id)
-          if (drop) {
-            setSheet({ drop, open: true })
-            setFlyTarget({ lng: drop.lng, lat: drop.lat })
-          } else {
-            setEvent({ event: reminded, open: true })
-            if (reminded.building) setFlyTarget({ lng: reminded.building.lng, lat: reminded.building.lat })
-          }
-        }}
-      />
+      <EventReminders events={upcoming} onShow={showEvent} />
       <button type="button" className="map-pill glass meetup-fab" onClick={() => setComposing(true)}>
         <PlusIcon size={18} />
         Meetup
       </button>
-      <SearchSheet
+      <AssistantSheet
         open={searching}
         onOpenChange={setSearching}
         drops={searchable}
@@ -329,6 +428,18 @@ function MapPage() {
         }}
         onPick={pickEvent}
         onPickDrop={pickDrop}
+        onPlanned={(next) => {
+          closeSheet()
+          closeEvent()
+          // The newest ask wins: an earlier answer's narrowed map would hide the plan's pill.
+          setFilter(null)
+          setPlan(next)
+        }}
+        onShowPlan={() => {
+          setSearching(false)
+          setFitTarget([...routePoints])
+        }}
+        onActivity={onOrb}
       />
       <EventSheet
         event={event?.event ?? null}

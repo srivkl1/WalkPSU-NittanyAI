@@ -14,7 +14,7 @@ function BuildingPicker({ buildings, onPick }: { buildings: Building[]; onPick: 
       <input
         className="input"
         type="search"
-        placeholder="Search buildings (e.g. HUB, Old Main)"
+        placeholder="Find a building (e.g. HUB)"
         enterKeyHint="search"
         autoCorrect="off"
         value={query}

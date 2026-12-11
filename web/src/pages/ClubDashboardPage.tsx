@@ -1,9 +1,10 @@
 import { QRCodeSVG } from 'qrcode.react'
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { Link, useParams } from 'react-router'
+import FlyerSheet from '../components/FlyerSheet'
 import { ChevronIcon, PinIcon, QrIcon, SparkIcon } from '../components/icons'
-import { eventCheckinUrl, getClubInsights, getClubStats, getEventCheckinCode, type ClubInsights } from '../lib/api'
-import type { ClubEvent, ClubStats } from '../lib/database.types'
+import { eventCheckinUrl, getClubInsights, getClubStats, getClubSubmissions, getEventCheckinCode, type ClubInsights } from '../lib/api'
+import type { ClubEvent, ClubEventSubmission, ClubStats } from '../lib/database.types'
 import { eventTime } from '../lib/eventTime'
 
 const suggestedTime = new Intl.DateTimeFormat(undefined, { weekday: 'long', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
@@ -13,6 +14,8 @@ type Loaded = { stats: ClubStats; upcoming: ClubEvent[]; past: ClubEvent[] }
 type Insights = { status: 'loading' } | { status: 'ready'; insights: ClubInsights } | { status: 'failed'; message: string }
 
 const percent = (part: number, whole: number) => (whole > 0 ? `${Math.round((part / whole) * 100)}%` : '–')
+/** Upcoming and past lists start this long; a weekly series would otherwise fill the page. */
+const SHORT_LIST = 5
 
 /** A club's numbers for its organizers: who's interested, RSVP'd, checked in, and came back. Counts only. */
 function ClubDashboardPage() {
@@ -20,6 +23,22 @@ function ClubDashboardPage() {
   const [loaded, setLoaded] = useState<Loaded | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [insights, setInsights] = useState<Insights>({ status: 'loading' })
+  // Events sent from a flyer (or typed in) that an admin hasn't approved yet, or turned down lately.
+  const [submissions, setSubmissions] = useState<ClubEventSubmission[]>([])
+  const [adding, setAdding] = useState(false)
+  const [allUpcoming, setAllUpcoming] = useState(false)
+  const [allPast, setAllPast] = useState(false)
+  const loadSubmissions = useCallback(
+    () =>
+      getClubSubmissions(organization).then(
+        (all) => setSubmissions(all.filter((s) => s.status !== 'approved' && Date.parse(s.ends_at) > Date.now())),
+        () => {},
+      ),
+    [organization],
+  )
+  useEffect(() => {
+    loadSubmissions()
+  }, [loadSubmissions])
 
   useEffect(() => {
     let cancelled = false
@@ -67,46 +86,88 @@ function ClubDashboardPage() {
 
   const { stats, upcoming, past } = loaded
   const ready = insights.status === 'ready' ? insights.insights : null
+  const shownUpcoming = allUpcoming ? upcoming : upcoming.slice(0, SHORT_LIST)
+  const shownPast = allPast ? past : past.slice(0, SHORT_LIST)
   return (
     <section className="page stack club-dashboard">
       <BackLink />
-      <h1>{organization}</h1>
-
-      <div className="card retention-card">
-        <span className="muted footnote">Second-visit rate</span>
-        <strong className="retention-rate">{percent(stats.returning, stats.attendees)}</strong>
+      <header className="page-head">
+        <h1>{organization}</h1>
         <span className="muted">
-          {stats.attendees === 0
-            ? 'No check-ins yet. Show the door QR code at your next event.'
-            : `${stats.returning} of ${stats.attendees} ${stats.attendees === 1 ? 'person who came' : 'people who came'} came back for another event.`}
+          Organizer dashboard · {upcoming.length} upcoming {upcoming.length === 1 ? 'event' : 'events'}
         </span>
-      </div>
+      </header>
+
+      <button type="button" className="button primary flyer-add" onClick={() => setAdding(true)}>
+        📷 Add an event from a flyer
+      </button>
+      <FlyerSheet open={adding} onOpenChange={setAdding} organization={organization} onSent={loadSubmissions} />
+
+      {stats.attendees === 0 ? (
+        <div className="card retention-card is-empty">
+          <span className="muted footnote">Second-visit rate</span>
+          <strong>Starts with your first check-ins</strong>
+          <span className="muted">Open an event under Coming up and show its door QR code. Once people check in, you’ll see how many come back.</span>
+        </div>
+      ) : (
+        <div className="card retention-card">
+          <span className="muted footnote">Second-visit rate</span>
+          <strong className="retention-rate">{percent(stats.returning, stats.attendees)}</strong>
+          <span className="muted">
+            {`${stats.returning} of ${stats.attendees} ${stats.attendees === 1 ? 'person who came' : 'people who came'} came back for another event.`}
+          </span>
+        </div>
+      )}
 
       <div className="stat-tiles">
-        <Tile label="Interested" value={ready ? ready.interested : insights.status === 'loading' ? '…' : '–'} hint="In upcoming events" />
-        <Tile label="RSVP’d" value={stats.rsvps} hint="I’m going" />
-        <Tile label="Checked in" value={stats.checkins} hint="At the door" />
-        <Tile label="Came back" value={stats.returning} hint="2+ events" />
+        <Tile label="Interested" value={ready ? ready.interested : insights.status === 'loading' ? '…' : '–'} hint="Coming events" />
+        <Tile label="RSVP’d" value={stats.rsvps} hint="All events" />
+        <Tile label="Checked in" value={stats.checkins} hint="All events" />
+        <Tile label="Came back" value={stats.returning} hint="Came to 2+" />
       </div>
 
       <Suggestions insights={insights} />
 
+      {submissions.length > 0 && (
+        <>
+          <h2>Waiting for approval</h2>
+          <ul className="list">
+            {submissions.map((s) => (
+              <li key={s.id} className="list-row club-event club-submission">
+                <span className="list-row-main">
+                  <strong className="truncate">{s.title}</strong>
+                  <span className="muted footnote">
+                    {eventTime(s.starts_at, s.ends_at)}
+                    {(s.building?.name ?? s.location) && ` · ${s.building?.name ?? s.location}`}
+                  </span>
+                </span>
+                <span className={`chip submission-status${s.status === 'declined' ? ' is-declined' : ''}`}>{s.status === 'pending' ? 'Waiting' : 'Declined'}</span>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+
       <h2>Coming up</h2>
       {upcoming.length === 0 ? (
-        <p className="card muted">No upcoming events on Penn State Discover.</p>
+        <p className="card muted">No upcoming events yet. Add one from a flyer.</p>
       ) : (
-        <ul className="list">
-          {upcoming.map((e) => (
-            <UpcomingRow key={e.id} event={e} interested={ready?.interestedByEvent[e.id]} />
-          ))}
-        </ul>
+        <>
+          <p className="muted footnote">Tap an event for its door QR code.</p>
+          <ul className="list">
+            {shownUpcoming.map((e) => (
+              <UpcomingRow key={e.id} event={e} interested={ready?.interestedByEvent[e.id]} />
+            ))}
+          </ul>
+          <ShowAll total={upcoming.length} open={allUpcoming} onToggle={() => setAllUpcoming(!allUpcoming)} what="upcoming events" />
+        </>
       )}
 
       {past.length > 0 && (
         <>
           <h2>Past events</h2>
           <ul className="list">
-            {past.map((e) => (
+            {shownPast.map((e) => (
               <li key={e.id} className="list-row club-event">
                 <span className="list-row-main">
                   <strong className="truncate">{e.title}</strong>
@@ -123,6 +184,7 @@ function ClubDashboardPage() {
               </li>
             ))}
           </ul>
+          <ShowAll total={past.length} open={allPast} onToggle={() => setAllPast(!allPast)} what="past events" />
         </>
       )}
       <p className="muted footnote">Counts only. WalkPSU never shows organizers who is interested, going, or checked in.</p>
@@ -136,6 +198,16 @@ function BackLink() {
       <ChevronIcon className="back-chevron" size={18} />
       Clubs
     </Link>
+  )
+}
+
+/** "Show all 42 upcoming events" under a list cut to SHORT_LIST; nothing when it isn't cut. */
+function ShowAll({ total, open, onToggle, what }: { total: number; open: boolean; onToggle: () => void; what: string }) {
+  if (total <= SHORT_LIST) return null
+  return (
+    <button type="button" className="button plain show-all" onClick={onToggle} aria-expanded={open}>
+      {open ? 'Show fewer' : `Show all ${total} ${what}`}
+    </button>
   )
 }
 

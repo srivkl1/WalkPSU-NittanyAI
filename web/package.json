@@ -13,8 +13,8 @@
     "sync-events": "node --disable-warning=ExperimentalWarning scripts/sync-discover-events.mjs",
     "seed-events": "node scripts/seed-event-drops.mjs",
     "test:sql": "node tests/sql/run.mjs",
-    "test:api": "node --disable-warning=ExperimentalWarning tests/api/search-events.test.mjs && node --disable-warning=ExperimentalWarning tests/api/sync-events.test.mjs && node --disable-warning=ExperimentalWarning tests/api/club-insights.test.mjs && node --disable-warning=ExperimentalWarning tests/api/gemini-timeout.test.mjs",
-    "test:unit": "node --disable-warning=ExperimentalWarning tests/unit/interests.test.mjs && node --disable-warning=ExperimentalWarning tests/unit/club-insights.test.mjs",
+    "test:api": "node --disable-warning=ExperimentalWarning tests/api/search-events.test.mjs && node --disable-warning=ExperimentalWarning tests/api/sync-events.test.mjs && node --disable-warning=ExperimentalWarning tests/api/club-insights.test.mjs && node --disable-warning=ExperimentalWarning tests/api/plan-route.test.mjs && node --disable-warning=ExperimentalWarning tests/api/assistant.test.mjs && node --disable-warning=ExperimentalWarning tests/api/screen-meetup.test.mjs && node --disable-warning=ExperimentalWarning tests/api/weather.test.mjs && node --disable-warning=ExperimentalWarning tests/api/read-flyer.test.mjs && node --disable-warning=ExperimentalWarning tests/api/gemini-timeout.test.mjs",
+    "test:unit": "node --disable-warning=ExperimentalWarning tests/unit/interests.test.mjs && node --disable-warning=ExperimentalWarning tests/unit/club-insights.test.mjs && node --disable-warning=ExperimentalWarning tests/unit/plan-route.test.mjs && node --disable-warning=ExperimentalWarning tests/unit/maps-link.test.mjs && node --disable-warning=ExperimentalWarning tests/unit/assistant.test.mjs && node --disable-warning=ExperimentalWarning tests/unit/screen.test.mjs",
     "test:e2e": "node tests/e2e/run.mjs",
     "test": "npm run test:unit && npm run test:sql && npm run test:api && npm run test:e2e",
     "mock": "node tests/mock/supabase.mjs"

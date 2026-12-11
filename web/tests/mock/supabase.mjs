@@ -64,6 +64,10 @@ function seed() {
     organizers: [],
     requests: [],
     profiles: [],
+    // Screened meetup texts waiting to be posted (meetup_approvals): { player_id, text }.
+    meetupApprovals: [],
+    // Club events from flyers waiting for (or past) admin review (club_event_submissions).
+    clubEventSubmissions: [],
     secrets: drops.map((d) => ({ drop_id: d.id, claim_code: `${d.id}-code` })),
     log: [],
   }
@@ -96,13 +100,72 @@ const filterRows = (rows, params) =>
     }),
   )
 
+// Fixed events and a fixed plan for the assistant stand-in (/__assistant). Pattee, not the HUB: the HUB
+// already glows for its check-in drop, so a test couldn't see a search light it.
+const PATTEE = { num: '0003000', name: 'Pattee Library (Fred Lewis)', lat: 40.797799, lng: -77.866229 }
+const OLD_MAIN = { num: '0001000', name: 'Old Main', lat: 40.796443, lng: -77.862804 }
+const inMinutes = (minutes) => new Date(Date.now() + minutes * 60_000).toISOString()
+function mockEvents() {
+  const at = (hours) => inMinutes(hours * 60)
+  return [
+    { id: 'e2e-pattee', title: 'Late Night Pancakes', organization: 'Library Programming', theme: 'Social', starts_at: at(1), ends_at: at(3), location: 'Pattee 103', building: PATTEE, reason: 'Mock: free pancakes at Pattee.' },
+    { id: 'e2e-linked', title: 'Lawn Picnic', organization: 'Penn State Picnic Club', theme: 'Social', starts_at: at(1), ends_at: at(3), location: 'Old Main lawn', building: OLD_MAIN, reason: 'Mock: a picnic with food.' },
+    { id: 'e2e-online', title: 'Virtual Study Hall', organization: 'World Campus', theme: 'Learning', starts_at: at(2), ends_at: at(4), location: 'Online', building: null, reason: 'Mock: snacks not included, but good company.' },
+  ]
+}
+function mockPlan(fromNum, request) {
+  const window = { start: inMinutes(0), end: inMinutes(240), label: '2:00 – 6:00 PM today' }
+  // "…at Willard" plays a start the student named; otherwise the walk starts at the building the phone sent.
+  const WILLARD = { num: '0012000', name: 'Willard (Joseph M)', lat: 40.79568, lng: -77.864627 }
+  const from = /willard/i.test(request) ? { ...WILLARD, said: true } : typeof fromNum === 'string' ? { num: fromNum, name: 'Mock Hall', lat: OLD_MAIN.lat, lng: OLD_MAIN.lng, said: false } : null
+  const mode = request.includes('offline') ? 'keyword' : 'ai'
+  if (request.includes('zzz')) return { window, stops: [], from, mode }
+  const event = (id, title, organization, building, starts, ends, reason) => ({ id, title, organization, theme: 'Social', starts_at: inMinutes(starts), ends_at: inMinutes(ends), location: building.name, building, reason })
+  return {
+    window,
+    from,
+    mode,
+    stops: [
+      { event: event('e2e-pattee', 'Late Night Pancakes', 'Library Programming', PATTEE, 60, 180, 'Mock: pancakes first.'), arrive_at: inMinutes(60), leave_at: inMinutes(120), walk_min: 5, walk_m: 390 },
+      { event: event('e2e-linked', 'Lawn Picnic', 'Penn State Picnic Club', OLD_MAIN, 90, 240, 'Mock: then a picnic.'), arrive_at: inMinutes(126), leave_at: inMinutes(240), walk_min: 6, walk_m: 430 },
+    ],
+  }
+}
+
 export function startMockSupabase({ port = MOCK_PORT } = {}) {
   const db = seed()
-  const { players, drops, claims, discovered, searchQuota, discoverEvents, discoverLocations, eventRsvps, eventCheckins, eventSecrets, organizers, requests, profiles, secrets, log } = db
+  const { players, drops, claims, discovered, searchQuota, discoverEvents, discoverLocations, eventRsvps, eventCheckins, eventSecrets, organizers, requests, profiles, secrets, meetupApprovals, clubEventSubmissions, log } = db
   const proofOk = (json, drop) =>
     json.p_code != null
       ? json.p_code === secrets.find((s) => s.drop_id === drop.id)?.claim_code
       : json.p_lat != null && distance(json.p_lat, json.p_lng, drop.lat, drop.lng) <= RADIUS_M
+  // /__demo-role: names to make organizers of a club (instead of admins) when they join, for manual testing.
+  const demoRoles = new Map()
+  function applyDemoRole(p) {
+    const organization = demoRoles.get(p.display_name)
+    if (!organization) {
+      p.is_admin = true
+      return
+    }
+    p.is_admin = false
+    if (!organizers.some((o) => o.organization === organization && o.player_id === p.id)) organizers.push({ organization, player_id: p.id, approved_at: now() })
+    const upcoming = discoverEvents
+      .filter((e) => e.organization === organization && !e.cancelled && Date.parse(e.ends_at) > Date.now())
+      .sort((a, b) => Date.parse(a.starts_at) - Date.parse(b.starts_at))
+    if (!upcoming.length) return
+    const ago = (days, hours = 0) => new Date(Date.now() - days * 86_400_000 + hours * 3_600_000).toISOString()
+    const past = [
+      { ...upcoming[0], id: 'demo-past-1', starts_at: ago(14), ends_at: ago(14, 2) },
+      { ...upcoming[Math.min(1, upcoming.length - 1)], id: 'demo-past-2', starts_at: ago(7), ends_at: ago(7, 2) },
+    ]
+    for (const e of past) if (!discoverEvents.some((x) => x.id === e.id)) discoverEvents.push(e)
+    const attend = (event_id, ids) => ids.forEach((player_id) => !eventCheckins.some((c) => c.event_id === event_id && c.player_id === player_id) && eventCheckins.push({ event_id, player_id, created_at: now() }))
+    const rsvp = (event_id, ids) => ids.forEach((player_id) => !eventRsvps.some((r) => r.event_id === event_id && r.player_id === player_id) && eventRsvps.push({ event_id, player_id, created_at: now() }))
+    attend('demo-past-1', ['bot0', 'bot1', 'bot2'])
+    attend('demo-past-2', ['bot0', 'rival'])
+    rsvp(upcoming[0].id, ['bot1', 'bot2', 'rival'])
+    if (upcoming[1]) rsvp(upcoming[1].id, ['bot0'])
+  }
   const runsClub = (me, organization) => !!me && (me.is_admin || organizers.some((o) => o.organization === organization && o.player_id === me.id))
   const checkIn = (eventId, playerId) => {
     if (eventCheckins.some((c) => c.event_id === eventId && c.player_id === playerId)) return false
@@ -113,6 +176,11 @@ export function startMockSupabase({ port = MOCK_PORT } = {}) {
     req.headers.authorization === `Bearer ${SERVICE_ROLE_KEY}` ? fn(json) : [403, { message: 'permission denied for function' }]
 
   const rpc = {
+    // The server's approval of a screened meetup text (service role only), used up by create_meetup.
+    approve_meetup_text: serviceOnly(({ p_player_id, p_text }) => {
+      meetupApprovals.push({ player_id: p_player_id, text: String(p_text ?? '').trim() })
+      return [200, null]
+    }),
     // Simplified sync_discover_events: replaces events by id and, on a complete fetch, cancels upcoming ones not sent.
     // tests/sql/discover-sync.test.mjs covers the real function (drops following their event included).
     sync_discover_events: serviceOnly(({ p_events, p_complete }) => {
@@ -186,6 +254,38 @@ export function startMockSupabase({ port = MOCK_PORT } = {}) {
       requests.push(request)
       return [200, request]
     },
+    // As in 20261209010000_club_events.sql (the main rules; tests/sql/club-events.test.mjs has them all).
+    runs_club: (json, me) => [200, runsClub(me, json.p_organization)],
+    submit_club_event: (json, me) => {
+      if (!me) return [400, { message: 'Join before adding events' }]
+      if (!runsClub(me, json.p_organization)) return [400, { message: "Only this club's organizers can add its events" }]
+      const title = String(json.p_title ?? '').trim()
+      if (title.length < 3 || title.length > 120) return [400, { message: 'Give the event a title of 3 to 120 characters' }]
+      if (!(Date.parse(json.p_ends_at) > Date.parse(json.p_starts_at))) return [400, { message: 'The event has to end after it starts' }]
+      if (Date.parse(json.p_ends_at) <= Date.now()) return [400, { message: 'That event is already over' }]
+      const b = json.p_building
+      const submission = {
+        id: randomUUID(), organization: json.p_organization, submitted_by: me.id, title, theme: json.p_theme ?? null, benefits: json.p_benefits ?? [],
+        starts_at: new Date(json.p_starts_at).toISOString(), ends_at: new Date(json.p_ends_at).toISOString(), location: String(json.p_location ?? '').trim() || null,
+        building: b ? { num: b.num, name: b.name, lat: b.lat, lng: b.lng, matched_by: 'organizer' } : null,
+        status: 'pending', event_id: null, created_at: now(), decided_at: null,
+      }
+      clubEventSubmissions.push(submission)
+      return [200, submission]
+    },
+    decide_club_event: (json, me) => {
+      if (!me?.is_admin) return [400, { message: 'Only admins can review club events' }]
+      const s = clubEventSubmissions.find((x) => x.id === json.p_submission_id && x.status === 'pending')
+      if (!s) return [400, { message: 'That event was already reviewed' }]
+      Object.assign(s, { status: json.p_approve ? 'approved' : 'declined', decided_at: now(), event_id: json.p_approve ? `club-${s.id}` : null })
+      if (json.p_approve) {
+        discoverEvents.push({
+          id: s.event_id, title: s.title, organization: s.organization, theme: s.theme, categories: [], benefits: s.benefits, starts_at: s.starts_at, ends_at: s.ends_at,
+          location: s.location ?? s.building?.name ?? null, building: s.building, cancelled: false, synced_at: now(), source: 'club',
+        })
+      }
+      return [200, s]
+    },
     decide_organizer_request: (json, me) => {
       if (!me?.is_admin) return [400, { message: 'Only admins can approve organizers' }]
       const request = requests.find((r) => r.id === json.p_request_id && r.status === 'pending')
@@ -236,6 +336,10 @@ export function startMockSupabase({ port = MOCK_PORT } = {}) {
       const text = String(json.p_text ?? '').trim()
       if (text.length < 3 || text.length > 80) return [400, { message: "Say what's happening in 3 to 80 characters" }]
       if (json.p_lat == null || json.p_lng == null) return [400, { message: 'Turn on location to post a meetup' }]
+      // Screened first, and the approval used up (as in 20261209000000_meetup_screening.sql).
+      const approval = meetupApprovals.findIndex((a) => a.player_id === me.id && a.text === text)
+      if (approval < 0) return [400, { message: "This meetup hasn't been checked yet. Try posting it again" }]
+      meetupApprovals.splice(approval, 1)
       for (const d of drops) if (d.created_by === me.id && d.type === 'meetup' && d.status === 'active') d.status = 'expired'
       const minutes = Math.min(Math.max(json.p_minutes ?? 60, 15), 180)
       const d = {
@@ -298,7 +402,23 @@ export function startMockSupabase({ port = MOCK_PORT } = {}) {
 
     // Test-only introspection, e.g. to read check-ins or a drop's QR code.
     if (url.pathname === '/__state') {
-      return send(200, { log, players, drops, claims, discovered, secrets, discoverEvents, discoverLocations, eventRsvps, eventCheckins, eventSecrets, organizers, requests, profiles })
+      return send(200, { log, players, drops, claims, discovered, secrets, discoverEvents, discoverLocations, eventRsvps, eventCheckins, eventSecrets, organizers, requests, profiles, meetupApprovals, clubEventSubmissions })
+    }
+    // Manual testing only (everyone who joins is an admin): POST {name, role: 'organizer', organization} makes the
+    // players with that name, now and whenever one joins later, organizers of one club instead of admins, and gives
+    // the club sample activity from the bots so its dashboard has numbers (two past events, one bot at both, and
+    // RSVPs on the next two). {name, role: 'admin'} makes them admins again.
+    if (url.pathname === '/__demo-role' && req.method === 'POST') {
+      const name = String(json.name ?? '')
+      if (json.role === 'admin') demoRoles.delete(name)
+      else {
+        const organization = String(json.organization ?? '')
+        if (!discoverEvents.some((e) => e.organization === organization && !e.cancelled && Date.parse(e.ends_at) > Date.now())) return send(404, { message: `${organization} has no upcoming events` })
+        demoRoles.set(name, organization)
+      }
+      const mine = players.filter((p) => p.display_name === name)
+      for (const p of mine) applyDemoRole(p)
+      return send(200, { players: mine.length, role: json.role === 'admin' ? 'admin' : 'organizer' })
     }
     if (url.pathname === '/auth/v1/signup') {
       const id = randomUUID()
@@ -306,30 +426,61 @@ export function startMockSupabase({ port = MOCK_PORT } = {}) {
       return send(200, { access_token: jwt(id), token_type: 'bearer', expires_in: 3600, expires_at: Math.floor(Date.now() / 1000) + 3600, refresh_token: 'mock', user })
     }
     if (url.pathname.startsWith('/auth/v1/')) return send(200, {})
-    // Stands in for web/api/search-events.ts in e2e (the test routes the app's request here): fixed results, so the
-    // UI flow doesn't depend on the snapshot's dates. tests/api runs the real handler with Gemini faked.
-    if (url.pathname === '/__search-events') {
-      const query = String(json.query ?? '').toLowerCase()
-      if (query.includes('busy')) return send(503, { error: 'The event finder is busy right now. Try again in a minute' })
-      if (query.includes('zzz')) return send(200, { results: [], dropIds: [] })
-      const at = (hours) => new Date(Date.now() + hours * 3600_000).toISOString()
+    // Stands in for web/api/assistant.ts in e2e (the test routes the app's request here): fixed answers by keyword, so
+    // the UI flow doesn't depend on the snapshot's dates or on Gemini. tests/api runs the real handler with Gemini faked.
+    if (url.pathname === '/__assistant') {
+      const message = String(json.message ?? '').toLowerCase()
+      if (message.includes('busy')) return send(503, { error: 'WalkPSU is busy right now. Try again in a minute' })
+      // "offline" plays a Gemini outage: the server worked it out from the words.
+      const mode = message.includes('offline') ? 'keyword' : 'ai'
+      const answer = (reply, action) => send(200, { reply, action, mode })
+      if (/\bplan\b|free \d/.test(message)) {
+        const plan = mockPlan(json.from, message)
+        return answer(plan.stops.length ? 'Here’s a walking plan for your afternoon.' : 'Nothing on campus fits that time. Try a longer window or another day, like “tomorrow 12–6”.', { kind: 'plan', plan })
+      }
+      if (message.includes('zzz')) return answer('I couldn’t find anything for that. Try something broader, like “food” or “anything tonight”.', { kind: 'search', results: [], dropIds: [] })
+      // "I'm going": RSVPs to the first event the last answer showed, as the real handler does through set_going.
+      if (/going/.test(message)) {
+        const shown = (Array.isArray(json.history) ? json.history : []).filter((t) => t.role === 'assistant').at(-1)?.events ?? []
+        const event = mockEvents().find((e) => e.id === shown[0])
+        if (!event) return answer('Which event? Ask me to find it first, or tap “I’m going” on its card.', { kind: 'answer', results: [] })
+        const me = players.find((p) => p.auth_id === subFrom(req))
+        if (me && !eventRsvps.some((r) => r.event_id === event.id && r.player_id === me.id)) eventRsvps.push({ event_id: event.id, player_id: me.id, created_at: now() })
+        const count = eventRsvps.filter((r) => r.event_id === event.id).length
+        return answer(`You’re going to “${event.title}”. I’ll remind you before it starts.`, { kind: 'rsvp', event: { ...event, reason: '' }, going: true, count })
+      }
+      if (/where|show me/.test(message)) return answer('Here’s Late Night Pancakes, at Pattee.', { kind: 'show', event: mockEvents()[0] })
       // Of the live drops the app sent, the picnic fits anything food-related.
       const sent = Array.isArray(json.drops) ? json.drops : []
-      const dropIds = query.includes('food') ? sent.filter((d) => /picnic/i.test(d.title)).map((d) => d.id) : []
+      const dropIds = message.includes('food') ? sent.filter((d) => /picnic/i.test(d.title)).map((d) => d.id) : []
+      return answer('Here’s what I found for you.', { kind: 'search', results: mockEvents(), dropIds })
+    }
+    // Stands in for web/api/read-flyer.ts in e2e: any photo reads as tomorrow's Chess Club blitz at the HUB, with food
+    // and no end time; a club the caller doesn't run is refused. tests/api runs the real handler with Gemini faked.
+    if (url.pathname === '/__read-flyer') {
+      const me = players.find((p) => p.auth_id === subFrom(req))
+      if (!runsClub(me, json.organization)) return send(403, { error: 'Only this club’s organizers can add its events' })
+      if (!json.image) return send(400, { error: 'Send a photo (JPEG, PNG or WebP)' })
+      const start = new Date(Date.now() + 24 * 3600_000)
+      start.setHours(19, 0, 0, 0)
       return send(200, {
-        dropIds,
-        // "offline" in the query plays a Gemini outage: the server answered with its keyword search.
-        mode: query.includes('offline') ? 'keyword' : 'ai',
-        results: [
-          // Pattee, not the HUB: the HUB already glows for its check-in drop, so the test couldn't see the search light it.
-          { id: 'e2e-pattee', title: 'Late Night Pancakes', organization: 'Library Programming', theme: 'Social', starts_at: at(1), ends_at: at(3), location: 'Pattee 103',
-            building: { num: '0003000', name: 'Pattee Library (Fred Lewis)', lat: 40.797799, lng: -77.866229 }, reason: 'Mock: free pancakes at Pattee.' },
-          { id: 'e2e-linked', title: 'Lawn Picnic', organization: 'Penn State Picnic Club', theme: 'Social', starts_at: at(1), ends_at: at(3), location: 'Old Main lawn',
-            building: { num: '0001000', name: 'Old Main', lat: 40.796443, lng: -77.862804 }, reason: 'Mock: a picnic with food.' },
-          { id: 'e2e-online', title: 'Virtual Study Hall', organization: 'World Campus', theme: 'Learning', starts_at: at(2), ends_at: at(4), location: 'Online',
-            building: null, reason: 'Mock: snacks not included, but good company.' },
-        ],
+        draft: {
+          title: 'Blitz Chess Night', starts_at: start.toISOString(), ends_at: new Date(start.getTime() + 2 * 3600_000).toISOString(), location: 'HUB 233',
+          building: { num: '0005000', name: 'Hetzel Union Building (Ralph Dorn)', lat: 40.798261, lng: -77.861197 }, theme: 'Social', benefits: ['Free Food'],
+        },
+        notes: ['No end time on the flyer, so it’s set to 2 hours. Change it if that’s wrong.'],
       })
+    }
+    // Stands in for web/api/screen-meetup.ts in e2e: "venmo" is refused by the word rules and "creepy" by the AI;
+    // anything else is approved for this player. tests/api runs the real handler with Gemini faked.
+    if (url.pathname === '/__screen-meetup') {
+      const me = players.find((p) => p.auth_id === subFrom(req))
+      const text = String(json.text ?? '').trim()
+      if (!me) return send(403, { error: 'Join the game before you post a meetup' })
+      if (/venmo/i.test(text)) return send(200, { ok: false, reason: 'Meetups aren’t for selling things.', mode: 'rules' })
+      if (/creepy/i.test(text)) return send(200, { ok: false, reason: 'Keep it about the activity, not a specific person.', mode: 'ai' })
+      meetupApprovals.push({ player_id: me.id, text })
+      return send(200, { ok: true, mode: 'ai' })
     }
     // Stands in for web/api/club-insights.ts in e2e: fixed suggestions, and interest counted from RSVPs only (the real
     // handler also counts profile matches; tests/api checks it).
@@ -363,6 +514,7 @@ export function startMockSupabase({ port = MOCK_PORT } = {}) {
       // Everyone is an admin in the mock so admin screens are testable.
       const p = { id: randomUUID(), auth_id: subFrom(req), ...json, color: PALETTE[players.length % PALETTE.length], is_admin: true, created_at: now() }
       players.push(p)
+      applyDemoRole(p)
       return reply([p])
     }
     if (req.method === 'POST' && path === 'drops') {
@@ -415,6 +567,7 @@ export function startMockSupabase({ port = MOCK_PORT } = {}) {
       event_checkins: own(eventCheckins),
       club_organizers: me?.is_admin || service ? organizers : own(organizers),
       organizer_requests: me?.is_admin || service ? requests : own(requests),
+      club_event_submissions: service ? clubEventSubmissions : clubEventSubmissions.filter((x) => runsClub(me, x.organization)),
     }
     if (tables[path]) return reply(filterRows(tables[path], url.searchParams))
     send(404, { message: `mock: no route ${req.method} ${url.pathname}` })

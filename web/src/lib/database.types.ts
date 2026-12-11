@@ -60,11 +60,31 @@ export type DiscoverEventRow = {
   building: { num: string; name: string; lat: number; lng: number; matched_by: string } | null
   cancelled: boolean
   synced_at: string
+  /** 'club': an organizer's event from a flyer, approved by an admin (never cancelled by the Discover sync). */
+  source: 'discover' | 'club'
 }
 /** Interest ids are INTERESTS' in lib/interests.ts (the migration checks the same list). */
 export type PlayerProfile = { player_id: string; major: string | null; interests: string[]; updated_at: string }
 /** Gemini's building for a free-text event location. `building_num` null: not a campus building. Server only. */
 type DiscoverLocation = { location: string; building_num: string | null; checked_at: string }
+
+/** An organizer's event waiting for (or past) admin review. Becomes discover_events row `event_id` once approved. */
+export type ClubEventSubmission = {
+  id: string
+  organization: string
+  submitted_by: string
+  title: string
+  theme: string | null
+  benefits: string[]
+  starts_at: string
+  ends_at: string
+  location: string | null
+  building: { num: string; name: string; lat: number; lng: number; matched_by: string } | null
+  status: 'pending' | 'approved' | 'declined'
+  event_id: string | null
+  created_at: string
+  decided_at: string | null
+}
 
 /** A club is a Discover organization. Approved by an admin through decide_organizer_request. */
 export type ClubOrganizer = { organization: string; player_id: string; approved_at: string }
@@ -131,6 +151,8 @@ export type Database = {
       club_organizers: { Row: ClubOrganizer; Insert: never; Update: never; Relationships: [] }
       /** Own rows, or all of them for admins. */
       organizer_requests: { Row: OrganizerRequest; Insert: never; Update: never; Relationships: [] }
+      /** The club's organizers and admins only; written through submit_club_event and decide_club_event. */
+      club_event_submissions: { Row: ClubEventSubmission; Insert: never; Update: never; Relationships: [] }
     }
     Views: Record<string, never>
     Functions: {
@@ -139,7 +161,10 @@ export type Database = {
       claim_radius_m: { Args: Record<string, never>; Returns: number }
       current_player_id: { Args: Record<string, never>; Returns: string | null }
       /** Any player: a social pin at their position. Replaces their previous live meetup. */
+      /** Needs the exact text screened first (approve_meetup_text, within 10 minutes); uses the approval up. */
       create_meetup: { Args: { p_text: string; p_lat: number; p_lng: number; p_minutes?: number; p_building_num?: string | null }; Returns: Drop }
+      /** Service role only (/api/screen-meetup): this player may post this text once in the next 10 minutes. */
+      approve_meetup_text: { Args: { p_player_id: string; p_text: string }; Returns: undefined }
       /** Admins: any drop. Players: a meetup they started. Marks it expired; its check-ins stay. */
       close_drop: { Args: { p_drop_id: string }; Returns: undefined }
       /** AI event search allowance (10 per 10 minutes); true if this search may run. Called by /api/search-events. */
@@ -159,6 +184,22 @@ export type Database = {
       /** Organizers of the club (and admins). Counts only. */
       club_stats: { Args: { p_organization: string }; Returns: ClubStats }
       runs_club: { Args: { p_organization: string }; Returns: boolean }
+      /** The club's organizers: files an event for admin review. */
+      submit_club_event: {
+        Args: {
+          p_organization: string
+          p_title: string
+          p_starts_at: string
+          p_ends_at: string
+          p_location?: string | null
+          p_building?: { num: string; name: string; lat: number; lng: number } | null
+          p_theme?: string | null
+          p_benefits?: string[]
+        }
+        Returns: ClubEventSubmission
+      }
+      /** Admins: approve (it becomes a club event on the map) or decline. */
+      decide_club_event: { Args: { p_submission_id: string; p_approve: boolean }; Returns: ClubEventSubmission }
       /** Service role only. p_complete: the fetch got every listing, so missing upcoming events count as cancelled. */
       sync_discover_events: {
         Args: { p_events: Record<string, unknown>[]; p_complete: boolean }

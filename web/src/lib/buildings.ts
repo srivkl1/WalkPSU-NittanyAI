@@ -1,4 +1,5 @@
 import type { Feature, FeatureCollection, MultiPolygon, Polygon, Position } from 'geojson'
+import { distanceM } from './geo.ts'
 
 /** `lat`/`lng` is a point guaranteed to be inside the footprint, used to place drops. */
 export type BuildingProps = { num: string; name: string; lat: number; lng: number }
@@ -36,4 +37,20 @@ export function findBuildingAt(buildings: Building[], lat: number, lng: number) 
   return buildings.find(({ geometry }) =>
     geometry.type === 'Polygon' ? inPolygon(point, geometry.coordinates) : geometry.coordinates.some((poly) => inPolygon(point, poly)),
   )
+}
+
+/**
+ * The building I'm in, or the nearest one within `withinM`: what AI features send instead of where I am (only its
+ * number leaves the phone). Null when nothing is that close.
+ */
+export function nearestBuilding(buildings: Building[], lat: number, lng: number, withinM = 250) {
+  const inside = findBuildingAt(buildings, lat, lng)
+  if (inside) return inside.properties
+  let best: BuildingProps | null = null
+  let bestM = withinM
+  for (const { properties: b } of buildings) {
+    const m = distanceM(lat, lng, b.lat, b.lng)
+    if (m < bestM) [best, bestM] = [b, m]
+  }
+  return best
 }

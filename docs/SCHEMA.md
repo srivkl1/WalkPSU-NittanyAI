@@ -174,6 +174,60 @@ Written only by `sync_discover_events`. RLS: signed-in players read every row; n
 
 The app links a result to a seeded drop by `drops.source_id = 'discover:<event id>'`.
 
+## Planning a walk: `/api/plan-route` (no longer called by the app)
+
+The app plans walks through Ask WalkPSU (below), which uses the same route planning; this endpoint and its tests remain.
+
+`POST /api/plan-route { request, from? }` (`web/api/plan-route.ts`, route logic in `web/api/_planRoute.ts`) turns "free 2–6 today, into music" into a walking route through up to 3 campus events. No new tables: it reads the same events as search (`api/_events.ts`) and takes from the **same allowance** (`use_search_quota()`, 10 AI requests per 10 minutes shared between search and plans).
+
+1. The caller must be a signed-in player; the request is 2–200 characters. `from` is optional: the number of the building the player is nearest (within 250 m, worked out on the phone). The client never sends coordinates, and an unknown `from` is ignored.
+2. Gemini gets the current State College time, the events at a building in the coming week (id, title, organization, theme and categories, start, end, building name; no coordinates), and the request, wrapped as data. It returns the free window (`date` YYYY-MM-DD, `start`/`end` HH:MM local) and up to 12 picks `{ id, reason }`, best first. It does not order them or plan walking.
+3. The window is checked (real, not over, starts within a week, at most 16 hours; a start in the past becomes now). If it isn't valid, `parseWindow` reads it from the words ("2-6", "until 5", "after 7 tomorrow", "Saturday 1-4pm", "14:00 to 18:00", "this afternoon", "next 2 hours"; bare 1–7 mean PM; a time already past today means tomorrow).
+4. Picks are checked against the events (unknown, duplicate, online, multi-day, and outside-the-window ones are dropped). `planRoute` then tries every order of the top 12 for the best route of up to 3 stops: walking is the straight-line distance × 1.3 at 80 m/min (the same building is no walk), each stop gets at least 20 minutes (or the whole event), no one arrives before an event starts or stays past its end or the window, repeat sessions of one event count once, and a route earns each pick's rank score minus a little per minute walking or waiting. Each stop then lasts until it's time to walk to the next.
+5. If Gemini can't answer, the window comes from `parseWindow` and the picks from keyword matching on what's left of the request once times are removed (`interestsIn`), or every event in the window when nothing's left or nothing matched. `mode` is `"ai"` or `"keyword"`, and keyword plans are labeled.
+
+The response is `{ window: { start, end, label }, stops: [{ event: <search result shape>, arrive_at, leave_at, walk_min, walk_m }], from: { num, name } | null, mode }`. Requests are never stored or logged; the plan lives only in the app's memory until cleared.
+
+## Club events from flyers: `/api/read-flyer`, `club_event_submissions`
+
+`discover_events.source` is `'discover'` (synced) or `'club'` (an organizer's event, approved by an admin; id `club-<submission uuid>`). Club events behave like any event: players read them, RSVP, and check in, and `club_stats` and door QR codes include them. `sync_discover_events` ignores incoming `club-` ids and, on a complete fetch, cancels only `source = 'discover'` rows (20261209010000_club_events.sql).
+
+`club_event_submissions (id, organization, submitted_by → players on delete cascade, title, theme, benefits, starts_at, ends_at, location, building, status pending|approved|declined, event_id, created_at, decided_at)`. RLS: readable by `runs_club(organization)` (the club's organizers and every admin); no direct writes.
+
+- `submit_club_event(p_organization, p_title, p_starts_at, p_ends_at, p_location?, p_building?, p_theme?, p_benefits?)`: callers must run the club. The title is 3–120 characters; the event must end after it starts and not be over, start within 120 days, and last at most 12 hours. The building, if given, needs a valid `num`, a name, and numeric `lat`/`lng` within 5 km of Old Main. The theme must be one of `EVENT_THEMES`' keys, perks must be `Free Food` or `Free Stuff`, and a player may have at most 10 waiting. Returns the pending submission.
+- `decide_club_event(p_submission_id, p_approve)`: admins only, once per submission. Approving inserts the `discover_events` row (refused if the event is already over).
+
+`POST /api/read-flyer { organization, image (base64), type }` (`web/api/read-flyer.ts`): signed-in players who run the club (`runs_club`, as the caller); JPEG, PNG, or WebP up to about 3 MB (the phone sends a ~1600 px JPEG). It takes one request from the AI allowance. Gemini gets the photo, the club's name, and today's date, and returns the title, printed weekday, date, start and end, place, free food or stuff, and theme. The answer is `{ draft: { title, starts_at, ends_at, location, building, theme, benefits }, notes }`: times converted from State College time (an end before the start is the next day; no end means 2 hours, noted), the place matched to a building by name (or noted), and a note when the printed weekday doesn't match the date or the date has passed. Errors: 403 for a club the caller doesn't run, 422 for a photo that isn't a flyer, and 503 when Gemini can't answer (the organizer fills in the form by hand). The photo is never stored or logged.
+
+## Meetup safety screening: `/api/screen-meetup` and `meetup_approvals`
+
+`meetup_approvals (player_id → players on delete cascade, text, created_at)` (20261209000000_meetup_screening.sql) has RLS with no policies and no grants to `anon`/`authenticated`: players can't read or write it.
+
+- `approve_meetup_text(p_player_id, p_text)` (service role only) records that this player may post this exact (trimmed) text, and deletes approvals older than 10 minutes.
+- `create_meetup` now also requires an approval for the caller and that exact text from the last 10 minutes, checked after its other rules, and deletes it. A post refused for another reason (off campus, too many) keeps its approval, since the call rolls back.
+
+`POST /api/screen-meetup { text }` (signed-in player, 3–80 characters) runs `api/_screen.ts`'s word rules first (phone numbers, emails, links, selling, drugs, threats, slurs), then asks Gemini to judge the rest, with the text wrapped as data. It answers `{ ok: true, mode }` after recording the approval with the service key, or `{ ok: false, reason, mode }`; `mode` is `"ai"` or `"rules"`. If Gemini can't answer, or the player's AI allowance (`use_search_quota`) is used up, the rules alone decide. Only the text is sent (never where the meetup is), and it's never logged.
+
+## Live weather: `/api/weather`
+
+`GET /api/weather` (public, no sign-in) returns `{ weather: { now: { tempF, text, kind, isDay }, hours: [{ at, tempF, text, kind, precipPct }], updatedAt } | null }`. `kind` is `clear | partly | clouds | fog | rain | snow | storm`, read from the forecast's words. The data comes from the National Weather Service: the hourly forecast for Old Main's grid point and the latest observation at University Park Airport (KUNV), with a generic User-Agent. It's cached 10 minutes per server instance (a failure for 1 minute), and the CDN may keep a good answer 5 minutes. `null` means the service couldn't be reached, and the map shows no weather. `/api/assistant` reads the same cache. No tables.
+
+## Ask WalkPSU: `/api/assistant`
+
+`POST /api/assistant { message, history?, drops?, from? }` (`web/api/assistant.ts`; no-AI parts in `web/api/_assistant.ts`) is the campus assistant behind the map's orb button. One Gemini call decides which of the app's own tools a message needs and fills in its arguments; the server then carries it out with the code the rest of the app uses. No new tables: it reads the same events as search and plans (`api/_events.ts`, now including `benefits` such as "Free Food") and takes from the **same allowance** (`use_search_quota()`: 10 AI requests per 10 minutes, shared by search, plans and the assistant).
+
+1. The caller must be a signed-in player; the message is 2–300 characters. The prompt also gets the live weather and the server's own call on it (`weatherAdvice`: rain, snow, storms, or below 32°F in the next 3 hours means favor indoor events and shorter walks, and say so). `history` is the last 8 turns at most (`{ role: 'user' | 'assistant', text, events }`, text cut to 500 characters; `events` are the ids an answer showed, so "the first one" can be resolved). `drops` are live drops by title and building name, as for search. `from` is the number of the building the player is nearest (within 250 m, worked out on the phone). The client never sends coordinates.
+2. Gemini gets the current State College time, the building name the player is near (if any), the conversation and message wrapped as data, the upcoming events (id, title, organization, theme, categories and perks, start, end, place, and the walk in minutes from `from`; no coordinates), and the drops. Every field of its answer is required, with the reply last: `{ action: search | plan | rsvp | show | answer, event_id, going, date, start, end, matches: [{ id, reason }], drop_ids, reply }`.
+3. The server carries the action out:
+   - `search`: up to 6 real, upcoming events (each once) and only drops the client sent. Time words in the message ("tonight", "today", "tomorrow", "this weekend") are enforced: an event at another time is dropped.
+   - `plan`: the window is checked (`checkWindow`, else `parseWindow` on the message); picks must be walkable and inside the window; `planRoute` builds the route (Gemini never decides timing). The answer carries the same `PlanAnswer` as `/api/plan-route`.
+   - `rsvp`: `set_going` **as the caller** (RLS and its refusals apply). Cancelling is checked against the caller's own `event_rsvps` (own rows only), which Gemini never sees: the event it picked if they're going to it, else their only upcoming RSVP, else a list to choose from.
+   - `show`: the event to fly to and open. `answer`: Gemini's reply with the events it mentions.
+   Replies for found-nothing, nothing-fits, and RSVPs are the server's own words, so they can't contradict what was done.
+4. If Gemini can't answer, `keywordIntent` reads the message: "I'm going", "count me in", "can't make it" are RSVPs (the event named by title words or by position among those shown, "the second one"); "plan", "I'm free", "free 2–6", "next 2 hours" are plans (`parseWindow` + keyword picks); anything else is a keyword search. `mode` is `"keyword"`, and the app labels it.
+
+The response is `{ reply, action, mode }`, where `action` is `{ kind: 'search', results, dropIds }`, `{ kind: 'plan', plan }`, `{ kind: 'rsvp', event, going, count }`, `{ kind: 'show', event }`, or `{ kind: 'answer', results }`. Messages are never stored or logged; the conversation lives only in the app's memory. The app no longer calls `/api/search-events` (the assistant replaced the search bar); the endpoint and its tests remain.
+
 ## Live event sync: `/api/sync-events`
 
 `POST /api/sync-events` (`web/api/sync-events.ts`, logic in `web/api/_discover.ts`) refreshes `discover_events`. Supabase pg_cron calls it every 30 minutes (setup: `docs/SETUP.md`) with `Authorization: Bearer <DISCOVER_SYNC_SECRET>`; any other caller gets 401. `npm run sync-events` runs the same sync from a terminal.
