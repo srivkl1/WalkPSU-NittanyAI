@@ -1,8 +1,6 @@
 import { useMemo, useState, type FormEvent } from 'react'
-import { Link } from 'react-router'
 import { toast } from 'sonner'
 import Avatar from '../components/Avatar'
-import { ChevronIcon } from '../components/icons'
 import { saveMyProfile, type MyProfile } from '../lib/api'
 import { useMyProfile } from '../lib/hooks'
 import { INTERESTS, MAJORS } from '../lib/interests'
@@ -85,12 +83,6 @@ function ProfilePage() {
             <span className="muted footnote">Your trail stays on this phone and resets each day.</span>
           </span>
         </button>
-        {isAdmin && (
-          <Link className="list-row" to="/admin">
-            <span className="list-row-main">Admin: drops and organizers</span>
-            <ChevronIcon className="chevron" />
-          </Link>
-        )}
         <button className="list-row error" onClick={signOut}>
           Sign out
         </button>

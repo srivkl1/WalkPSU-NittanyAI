@@ -83,7 +83,7 @@ function local(ms: number) {
 
 type Window = { label: string; fits: (e: KeywordEvent) => boolean }
 
-function timeWindow(query: string, now: number): Window | null {
+export function timeWindow(query: string, now: number): Window | null {
   const q = normalize(query)
   const day = (ms: number) => local(ms).date
   const today = day(now)
@@ -139,7 +139,7 @@ function reasonFor(best: { term: Term } | null, window: Window | null) {
 }
 
 /** Picks events and drops for `query` without AI. Same shape as Gemini's answer. */
-export function keywordSearch(query: string, events: KeywordEvent[], drops: KeywordDrop[], now: number) {
+export function keywordSearch(query: string, events: KeywordEvent[], drops: KeywordDrop[], now: number, limit = MAX_RESULTS) {
   const terms = termsFor(query)
   const window = timeWindow(query, now)
 
@@ -161,7 +161,7 @@ export function keywordSearch(query: string, events: KeywordEvent[], drops: Keyw
     .sort((a, b) => b.total - a.total || Date.parse(a.e.starts_at) - Date.parse(b.e.starts_at))
     // Repeat sessions of one event (same title) show once: its soonest, best-scoring session.
     .filter((r, i, all) => all.findIndex((o) => o.e.title === r.e.title) === i)
-    .slice(0, MAX_RESULTS)
+    .slice(0, limit)
 
   const dropIds = terms.length
     ? drops.filter((d) => score([{ text: normalize(`${d.title} ${d.at ?? ''}`), weight: 1 }], terms).total > 0).map((d) => d.id)

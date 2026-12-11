@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from 'react'
 import { toast } from 'sonner'
 import { Drawer } from 'vaul'
-import { createMeetup } from '../lib/api'
+import { createMeetup, screenMeetup } from '../lib/api'
 import { findBuildingAt } from '../lib/buildings'
 import type { DropRow } from '../lib/database.types'
 import { useBuildings } from '../lib/hooks'
@@ -22,15 +22,24 @@ function MeetupSheet({ open, onOpenChange, onCreated }: Props) {
   const buildings = useBuildings()
   const [text, setText] = useState('')
   const [minutes, setMinutes] = useState(60)
-  const [busy, setBusy] = useState(false)
-  const ready = text.trim().length >= 3 && position !== null && !busy
+  // Checking the text, then pinning it.
+  const [busy, setBusy] = useState<'checking' | 'pinning' | null>(null)
+  // Why the safety check turned it down, until the text changes.
+  const [refused, setRefused] = useState<string | null>(null)
+  const ready = text.trim().length >= 3 && position !== null && !busy && !refused
 
   async function submit(e: FormEvent) {
     e.preventDefault()
     if (!ready || !position) return
     const { latitude: lat, longitude: lng } = position.coords
-    setBusy(true)
+    setBusy('checking')
     try {
+      const verdict = await screenMeetup(text.trim())
+      if (!verdict.ok) {
+        setRefused(verdict.reason)
+        return
+      }
+      setBusy('pinning')
       const drop = await createMeetup({ text: text.trim(), lat, lng, minutes, buildingNum: findBuildingAt(buildings, lat, lng)?.properties.num ?? null })
       toast.success('Meetup pinned', { description: drop.title })
       setText('')
@@ -38,7 +47,7 @@ function MeetupSheet({ open, onOpenChange, onCreated }: Props) {
     } catch (err) {
       toast.error('Couldn’t pin it', { description: (err as Error).message })
     } finally {
-      setBusy(false)
+      setBusy(null)
     }
   }
 
@@ -60,7 +69,10 @@ function MeetupSheet({ open, onOpenChange, onCreated }: Props) {
               <input
                 className="input"
                 value={text}
-                onChange={(e) => setText(e.target.value)}
+                onChange={(e) => {
+                  setText(e.target.value)
+                  setRefused(null)
+                }}
                 maxLength={MAX_LENGTH}
                 placeholder="Volleyball on the HUB lawn, come play!"
                 enterKeyHint="done"
@@ -87,9 +99,15 @@ function MeetupSheet({ open, onOpenChange, onCreated }: Props) {
                 ))}
               </div>
             </div>
+            {refused && (
+              <p className="meetup-refused" role="alert">
+                {refused}
+              </p>
+            )}
             <button className="button primary" disabled={!ready}>
-              {busy ? 'Pinning…' : position ? 'Pin it here' : 'Waiting for GPS…'}
+              {busy === 'checking' ? 'Checking…' : busy === 'pinning' ? 'Pinning…' : position ? 'Pin it here' : 'Waiting for GPS…'}
             </button>
+            <p className="muted footnote">Every meetup gets a quick safety check before it’s pinned.</p>
           </form>
         </Drawer.Content>
       </Drawer.Portal>

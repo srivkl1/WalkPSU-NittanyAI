@@ -5,10 +5,20 @@ import { decideOrganizerRequest, getPendingOrganizerRequests } from '../lib/api'
 type Pending = Awaited<ReturnType<typeof getPendingOrganizerRequests>>
 
 /** Admins: players asking to run a club. Approving lets them see that club's dashboard. */
-function OrganizerRequests() {
+function OrganizerRequests({ onCount }: { onCount?: (waiting: number) => void }) {
   const [requests, setRequests] = useState<Pending | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
-  const load = useCallback(() => getPendingOrganizerRequests().then(setRequests, (e: Error) => toast.error('Couldn’t load requests', { description: e.message })), [])
+  const load = useCallback(
+    () =>
+      getPendingOrganizerRequests().then(
+        (pending) => {
+          setRequests(pending)
+          onCount?.(pending.length)
+        },
+        (e: Error) => toast.error('Couldn’t load requests', { description: e.message }),
+      ),
+    [onCount],
+  )
   useEffect(() => {
     load()
   }, [load])

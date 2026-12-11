@@ -3,7 +3,7 @@ import { Link } from 'react-router'
 import { toast } from 'sonner'
 import { Drawer } from 'vaul'
 import { checkInEvent, getGoing, requestOrganizer, setGoing, type EventResult, type Going } from '../lib/api'
-import { eventTheme } from '../lib/campus'
+import { eventTheme, mapsLink } from '../lib/campus'
 import { checkInOpen, eventTime } from '../lib/eventTime'
 import { distanceM } from '../lib/geo'
 import { useClaimRadius, useMyClubs, useMyEventActivity, useMyProfile } from '../lib/hooks'
@@ -52,10 +52,7 @@ function EventSheet({ event, open, onClose, more = [], onSelect }: Props) {
                 <ClockIcon size={16} />
                 {eventTime(event.starts_at, event.ends_at)}
               </span>
-              <span className="range">
-                <PinIcon size={16} />
-                {event.building ? `${event.building.name}${event.location && event.location !== event.building.name ? ` · ${event.location}` : ''}` : `${event.location ?? 'Location TBA'} · no map pin`}
-              </span>
+              <EventPlace event={event} />
               {/* Keyed by event: switching events ("Also here") starts from a fresh count. */}
               <GoingRow key={event.id} eventId={event.id} />
               {checkInOpen(event.starts_at, event.ends_at) && <CheckInRow event={event} />}
@@ -141,6 +138,30 @@ function GoingRow({ eventId }: { eventId: string }) {
         {state?.me ? 'Going ✓' : 'I’m going'}
       </button>
     </div>
+  )
+}
+
+/** Where the event is; a link to Google Maps when it's somewhere you can go. */
+function EventPlace({ event }: { event: EventResult }) {
+  const text = event.building
+    ? `${event.building.name}${event.location && event.location !== event.building.name ? ` · ${event.location}` : ''}`
+    : `${event.location ?? 'Location TBA'} · no map pin`
+  const href = mapsLink(event)
+  if (!href) {
+    return (
+      <span className="range">
+        <PinIcon size={16} />
+        {text}
+      </span>
+    )
+  }
+  return (
+    <a className="range maps-link" href={href} target="_blank" rel="noopener noreferrer">
+      <PinIcon size={16} />
+      <span>
+        {text} <span className="maps-link-hint">Google Maps ↗</span>
+      </span>
+    </a>
   )
 }
 

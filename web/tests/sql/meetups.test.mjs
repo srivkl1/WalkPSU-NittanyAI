@@ -9,8 +9,12 @@ const admin = (q, p) => as('admin', { app_role: 'admin' }, q, p)
 
 for (const n of ['p1', 'p2']) await as(n, {}, `insert into players (display_name) values ($1)`, [n])
 await as('admin', { app_role: 'admin' }, `insert into players (display_name) values ('Org')`)
-const meetup = (sub, text, lat = LAT, lng = LNG, minutes = 60) =>
-  as(sub, {}, `select * from create_meetup($1, $2, $3, $4)`, [text, lat, lng, minutes])
+// Every meetup is screened first (20261209000000_meetup_screening.sql); here the server's approval is stood in for.
+// meetup-screening.test.mjs checks the screening rule itself.
+const meetup = async (sub, text, lat = LAT, lng = LNG, minutes = 60) => {
+  await su(`select approve_meetup_text(id, $2) from players where auth_id = $1`, [sub, text])
+  return as(sub, {}, `select * from create_meetup($1, $2, $3, $4)`, [text, lat, lng, minutes])
+}
 const dropRow = async (id) => (await su(`select * from drops where id = $1`, [id]))[0]
 
 // --- Posting

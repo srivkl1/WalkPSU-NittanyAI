@@ -261,6 +261,26 @@
   margin-top: 2px;
 }
 
+/* An event's place, linked to Google Maps: tall enough to tap, and marked as leaving the app. */
+.maps-link {
+  min-height: 44px;
+  align-items: center;
+  color: var(--accent);
+  text-decoration: none;
+}
+
+.maps-link svg {
+  margin-top: 0;
+}
+
+.maps-link-hint {
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
 .range[data-in] {
   color: var(--success);
   font-weight: 600;
@@ -674,27 +694,327 @@
   color: #ffffff;
 }
 
-/* AI event search */
+/* Ask WalkPSU: the map's button (its orb shows what the assistant is doing) */
 
-.search-pill {
-  width: min(100%, 420px);
-  justify-content: flex-start;
-  border: 0.5px solid var(--material-edge);
-  color: var(--muted);
-  font: inherit;
-  font-size: 15px;
-  font-weight: 500;
+.assistant-button {
+  gap: 10px;
   min-height: 44px;
+  padding: 4px 18px 4px 5px;
+  border: 0.5px solid var(--material-edge);
+  color: var(--text);
+  font: inherit;
+  text-align: left;
   cursor: pointer;
   transition: transform 160ms var(--ease-out);
 }
 
-.search-pill svg {
-  color: var(--accent);
+.assistant-button:active {
+  transform: scale(0.97);
 }
 
-.search-pill:active {
-  transform: scale(0.98);
+.assistant-button-text {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.15;
+}
+
+.assistant-button-text strong {
+  font-size: 15px;
+}
+
+.assistant-button-text .muted {
+  font-size: 12px;
+  font-weight: 500;
+}
+
+/* The orb: a sphere in Penn State colors with a white paw print. */
+.orb {
+  position: relative;
+  display: inline-grid;
+  flex: none;
+  width: var(--orb-size, 40px);
+  height: var(--orb-size, 40px);
+  place-items: center;
+}
+
+.orb > span {
+  grid-area: 1 / 1;
+  border-radius: 50%;
+}
+
+.orb-core {
+  display: grid;
+  width: 100%;
+  height: 100%;
+  place-items: center;
+  /* Pugh Blue light, Beaver Blue, then Nittany Navy, with a thin white rim. */
+  background: radial-gradient(circle at 32% 28%, #96bee6 0%, #1e407c 42%, #001e44 88%);
+  box-shadow:
+    inset 0 0 0 1.5px rgba(255, 255, 255, 0.85),
+    inset 0 -3px 8px rgba(0, 0, 0, 0.3),
+    0 3px 10px rgba(0, 30, 68, 0.4);
+}
+
+.orb-spark {
+  width: 54%;
+  height: 54%;
+  fill: #ffffff;
+}
+
+/* A Penn State ring (navy, Pugh Blue, white) that spins while it thinks. */
+.orb-ring {
+  width: calc(100% + 8px);
+  height: calc(100% + 8px);
+  background: conic-gradient(from 0deg, #001e44, #1e407c, #96bee6, #ffffff, #96bee6, #1e407c, #001e44);
+  -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 3px), #000 calc(100% - 2.5px));
+  mask: radial-gradient(farthest-side, transparent calc(100% - 3px), #000 calc(100% - 2.5px));
+  opacity: 0;
+}
+
+.orb[data-state='thinking'] .orb-ring {
+  opacity: 1;
+}
+
+/* Ripples while it listens (red, like a recording) or speaks (Pugh Blue). */
+.orb-halo {
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+}
+
+.orb[data-state='speaking'] .orb-halo,
+.orb[data-state='listening'] .orb-halo {
+  opacity: 1;
+  box-shadow: 0 0 0 4px rgba(150, 190, 230, 0.6);
+}
+
+.orb[data-state='listening'] .orb-halo {
+  box-shadow: 0 0 0 4px rgba(220, 38, 38, 0.4);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .orb-core {
+    animation: orb-breathe 3.4s ease-in-out infinite;
+  }
+
+  .orb-spark {
+    animation: orb-twinkle 3.4s ease-in-out infinite;
+  }
+
+  .orb[data-state='thinking'] .orb-ring {
+    animation: orb-spin 1.1s linear infinite;
+  }
+
+  .orb[data-state='thinking'] .orb-spark {
+    animation: orb-spin 2.2s cubic-bezier(0.6, 0, 0.4, 1) infinite;
+  }
+
+  .orb[data-state='speaking'] .orb-core {
+    animation: orb-talk 0.42s ease-in-out infinite alternate;
+  }
+
+  .orb[data-state='speaking'] .orb-halo,
+  .orb[data-state='listening'] .orb-halo {
+    animation: orb-ripple 1.3s var(--ease-out) infinite;
+  }
+
+  .orb[data-state='listening'] .orb-core {
+    animation: orb-breathe 1.2s ease-in-out infinite;
+  }
+}
+
+@keyframes orb-breathe {
+  50% {
+    transform: scale(1.05);
+  }
+}
+
+@keyframes orb-twinkle {
+  0%,
+  70%,
+  100% {
+    transform: scale(1) rotate(0deg);
+  }
+  80% {
+    transform: scale(1.18) rotate(20deg);
+  }
+}
+
+@keyframes orb-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes orb-talk {
+  from {
+    transform: scale(0.96);
+  }
+  to {
+    transform: scale(1.07);
+  }
+}
+
+@keyframes orb-ripple {
+  from {
+    transform: scale(1);
+    opacity: 0.9;
+  }
+  to {
+    transform: scale(1.7);
+    opacity: 0;
+  }
+}
+
+/* Ask WalkPSU's sheet: a header, the conversation (or what's on, before the first question), and the field. */
+.assistant-sheet {
+  height: 85dvh;
+  /* Solid, not glass: a conversation over a busy map and an open card behind it is hard to read. */
+  background: var(--surface);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+.assistant-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.assistant-head-orb {
+  display: grid;
+  flex: none;
+  width: 56px;
+  height: 56px;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+}
+
+.assistant-head-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.assistant-head-text h3 {
+  margin: 0;
+  font-size: 20px;
+}
+
+.assistant-new {
+  min-height: 44px;
+  flex: none;
+}
+
+.assistant-log {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.bubble {
+  max-width: 92%;
+  margin: 0;
+  padding: 10px 14px;
+  border-radius: 18px;
+  font-size: 16px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.bubble-me {
+  align-self: flex-end;
+  border-bottom-right-radius: 6px;
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+.bubble-ai {
+  display: flex;
+  flex-direction: column;
+  align-self: stretch;
+  gap: 10px;
+  max-width: 100%;
+  border-bottom-left-radius: 6px;
+  background: var(--fill);
+}
+
+.assistant-reply {
+  margin: 0;
+}
+
+.assistant-thinking {
+  flex-direction: row;
+  align-items: center;
+  align-self: flex-start;
+}
+
+.bubble-ai .list-row {
+  background: var(--surface);
+}
+
+.assistant-rsvp {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.assistant-rsvp [data-in] {
+  color: var(--success, #16a34a);
+  font-weight: 600;
+}
+
+.assistant-rsvp-actions {
+  display: flex;
+  gap: 16px;
+}
+
+.assistant-rsvp-actions .link-button {
+  min-height: 44px;
+}
+
+.assistant-field {
+  flex: none;
+  padding-right: 6px;
+}
+
+.assistant-icon-button {
+  display: grid;
+  flex: none;
+  width: 40px;
+  height: 40px;
+  place-items: center;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--accent);
+  cursor: pointer;
+}
+
+.assistant-icon-button[data-on] {
+  background: rgba(220, 38, 38, 0.12);
+  color: var(--danger);
+}
+
+.assistant-send {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+.assistant-send:disabled {
+  background: var(--fill);
+  color: var(--muted);
+  cursor: default;
 }
 
 .search-sheet {
@@ -842,7 +1162,7 @@
   text-overflow: ellipsis;
 }
 
-/* "Get picks for you" in the search sheet, before a profile is set. */
+/* "Get picks for you" in Ask WalkPSU, before a profile is set. */
 .for-you-nudge {
   border-radius: var(--radius-card);
   background: var(--accent-tint);
@@ -857,6 +1177,150 @@
 
 .search-mode-note {
   margin: 0 4px;
+}
+
+/* A planned walk: its timeline in Ask WalkPSU, and the route on the map. */
+.plan-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0 4px;
+}
+
+.plan-timeline {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* The walk between stops: a dotted line down the left, under the numbers. */
+/* Where the walk starts: a hollow dot in the stops' column, then the place and time. */
+.plan-start {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 4px 0 0 12px;
+  color: var(--muted);
+}
+
+.plan-start-dot {
+  border: 3px solid var(--accent);
+  background: var(--surface);
+}
+
+/* On the map, the start is a pill ("Start") rather than a number, and it isn't a button. */
+.plan-start-marker {
+  cursor: default;
+  pointer-events: none;
+}
+
+.plan-start-marker .plan-marker-badge {
+  width: auto;
+  padding: 0 10px;
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--accent);
+  font-size: 12px;
+  letter-spacing: 0.02em;
+}
+
+.plan-leg {
+  position: relative;
+  padding: 10px 0 10px 52px;
+}
+
+.plan-leg::before {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 27px;
+  border-left: 3px dotted color-mix(in srgb, var(--accent) 55%, transparent);
+  content: '';
+}
+
+.plan-stop {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  width: 100%;
+  min-height: 48px;
+  padding: 12px;
+  border: 0;
+  border-radius: var(--radius-card);
+  background: var(--surface);
+  box-shadow: var(--shadow-card);
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: transform 160ms var(--ease-out);
+}
+
+.plan-stop:active {
+  transform: scale(0.98);
+}
+
+.plan-stop .list-row-main {
+  gap: 3px;
+}
+
+.plan-stop .chevron {
+  align-self: center;
+}
+
+.plan-stop-number,
+.plan-marker-badge {
+  display: grid;
+  flex-shrink: 0;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-size: 15px;
+  font-weight: 700;
+}
+
+/* On the map: a 48 px tap target around a 30 px badge with a white ring. */
+.plan-marker {
+  display: grid;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  cursor: pointer;
+}
+
+.plan-marker-badge {
+  border: 3px solid #ffffff;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
+}
+
+.plan-pill {
+  padding-right: 6px;
+}
+
+.plan-pill-open {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.plan-pill-open svg {
+  color: var(--accent);
 }
 
 /* Event reminder: top left, beside the map key button, when an event I'm going to (or a "For you" pick) is close. */
@@ -994,4 +1458,250 @@
 
 .club-pending {
   padding: 4px 0;
+}
+
+/* Why the meetup safety check turned a post down. */
+.meetup-refused {
+  margin: 0;
+  padding: 10px 14px;
+  border-radius: var(--radius-ctl);
+  background: color-mix(in srgb, var(--danger) 10%, transparent);
+  color: var(--danger);
+  font-size: 15px;
+}
+
+/* Live weather: a tint (and falling rain or snow) over the map, under every control. Never takes a tap. */
+.weather-overlay {
+  position: absolute;
+  z-index: 1;
+  inset: 0;
+  pointer-events: none;
+  transition: background-color 1.2s var(--ease-out);
+}
+
+.weather-overlay[data-kind='clouds'] {
+  background-color: rgba(100, 110, 125, 0.14);
+}
+
+.weather-overlay[data-kind='fog'] {
+  background-color: rgba(235, 238, 244, 0.42);
+}
+
+.weather-overlay[data-kind='rain'] {
+  background-color: rgba(60, 80, 110, 0.14);
+}
+
+.weather-overlay[data-kind='storm'] {
+  background-color: rgba(35, 45, 75, 0.24);
+}
+
+.weather-overlay[data-kind='snow'] {
+  background-color: rgba(225, 235, 250, 0.2);
+}
+
+/* After dark: a navy dusk over whatever the weather is. */
+.weather-overlay[data-night]::after {
+  position: absolute;
+  inset: 0;
+  background: rgba(12, 22, 58, 0.3);
+  content: '';
+}
+
+.weather-canvas {
+  width: 100%;
+  height: 100%;
+}
+
+/* Bottom left, a row above "+ Meetup" and the map's credits button (which must stay visible). */
+.weather-chip-wrap {
+  position: absolute;
+  z-index: 3;
+  bottom: calc(var(--nav-space) + 3px + 44px + 12px);
+  left: var(--gutter-l);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.weather-chip {
+  gap: 6px;
+  min-height: 44px;
+  padding: 0 14px;
+  border: 0.5px solid var(--material-edge);
+  color: var(--text);
+  font: inherit;
+  font-size: 15px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+.weather-demo {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--accent-tint);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+}
+
+.weather-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: min(280px, calc(100vw - 32px));
+  padding: 12px 14px;
+  border-radius: var(--radius-card);
+}
+
+.weather-hours {
+  display: flex;
+  justify-content: space-between;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.weather-hours li {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Add an event from a flyer (club dashboard) */
+/* Solid, not glass: a form over a busy dashboard is hard to read. */
+.flyer-sheet {
+  background: var(--surface);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+.flyer-title {
+  margin: 0;
+}
+
+.flyer-reading {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  padding: 8px 0 20px;
+}
+
+.flyer-reading-label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--muted);
+}
+
+.flyer-photo {
+  max-width: 100%;
+  max-height: 40dvh;
+  border-radius: var(--radius-card);
+  object-fit: contain;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.15);
+}
+
+.flyer-photo-small {
+  align-self: center;
+  max-height: 24dvh;
+}
+
+.flyer-form {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.flyer-read-note {
+  margin: 0;
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.flyer-notes {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 10px 14px 10px 30px;
+  border-radius: var(--radius-ctl);
+  background: rgba(245, 158, 11, 0.12);
+  color: #92400e;
+  font-size: 14px;
+}
+
+/* The date on its own row, then start and end side by side: three across doesn't fit a phone. */
+.flyer-when {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.flyer-when > :first-child {
+  grid-column: 1 / -1;
+}
+
+.flyer-when .input {
+  min-width: 0;
+}
+
+.flyer-building {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+}
+
+.flyer-building svg {
+  flex-shrink: 0;
+  color: var(--accent);
+}
+
+.flyer-perks {
+  display: flex;
+  gap: 20px;
+}
+
+.flyer-perk {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  font-size: 16px;
+}
+
+.flyer-perk input {
+  width: 20px;
+  height: 20px;
+}
+
+.submission-status {
+  flex-shrink: 0;
+  background: rgba(245, 158, 11, 0.14);
+  color: #92400e;
+}
+
+.submission-status.is-declined {
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+  color: var(--danger);
+}
+
+/* An event to approve has more to read than an organizer request: buttons on their own row. */
+.club-event-review {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+}
+
+.club-event-review .organizer-request-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
 }
