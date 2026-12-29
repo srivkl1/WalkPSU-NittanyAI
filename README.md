@@ -1,77 +1,60 @@
 # WalkPSU
 
-A mobile-first web app, built at HackPSU, that puts Penn State University Park's campus life on a live map. Students
-find events worth walking to and check in when they get there. Clubs see who's interested, who came, and who came back.
+**See what's happening across Penn State, walk there, and check in.**
 
-## What you can do
+### [Open WalkPSU → walk-psu-nittany-ai.vercel.app](https://walk-psu-nittany-ai.vercel.app/)
 
-- **See what's on.** Every [Penn State Discover](https://discover.psu.edu/events) event this week gets a pin at its
-  building, refreshed every 30 minutes. Tap one to see the details, how many are going, and other events there.
-- **RSVP.** Tap "I'm going". Everyone sees how many are going, never who.
-- **Get picks and reminders.** Save your major and interests in Profile to get "For you" picks. When an event you're
-  going to (or one of your picks) is about to start, a reminder appears at the top left of the map.
-- **Check in.** At an event, check in by GPS at its building or by scanning the club's QR code at the door. Admins can
-  also drop check-ins anywhere on the map, each with its own QR code for indoors.
-- **Run a club.** Open one of your club's events and tap "Run this club?". Once an admin approves, the Clubs tab shows
-  your dashboard: the second-visit rate (how many people came back for another event), who's interested, RSVP'd,
-  and checked in (counts only, never names), a door QR code for each event, and AI suggestions for when and where to
-  hold the next one.
-- **Find events with AI.** Tap "Find events you'd like…" on the map and describe what you're into. Gemini picks
-  matching events and live drops, with a reason for each. Searches are never stored.
-- **Meetups.** Pin "volleyball here right now" at your spot for others to join.
-- **Walk.** Your trail fades behind you, nearby players show up live (opt-in), and walking clears a fog of war over
-  campus.
+WalkPSU is a mobile-first web app that puts campus life at Penn State University Park on a live map. Students find events worth walking to and check in when they get there. Clubs see how many people were interested, how many came, and how many came back.
 
-Live locations are never stored.
+It started at HackPSU and runs in the browser, so there's nothing to install. Create an account or log in to get started.
 
-## Run it
+## For students
 
-Everything lives in `web/` and needs Node 24.
+- **See what's on.** Penn State Discover events for the coming week appear at their campus buildings, refreshed every 30 minutes.
+- **Ask WalkPSU.** Type or speak to an AI assistant that finds events, RSVPs for you, and plans a walking route around your free time.
+- **Get picks for you.** Add your major and interests to get matching events and reminders on the map.
+- **Check in.** Use GPS at the building, or scan the club's QR code at the door.
+- **Start a meetup.** Pin "volleyball here right now" for others to join. Posts are screened for safety first.
+- **Explore campus.** Walking clears a fog of war over the map, with State College's live weather drawn on top.
 
-**With no backend (a mock Supabase with bots), for trying the UI:**
+## For clubs
 
-```bash
-cd web && npm install && npm run mock
-```
+- **Know who's coming back, without names.** A dashboard shows interest, RSVPs, check-ins, and the second-visit rate: the share of attendees who came to more than one event.
+- **Post an event from a flyer.** Take a photo and Gemini drafts the details. The organizer checks them and an admin approves the event before it goes live.
+- **Run the door.** Every event gets its own check-in QR code.
+- **Plan the next one.** Get suggestions for when and where to hold your next event.
 
-Then, in a second terminal:
+To get a dashboard, open one of your club's events in the app and ask to run the club. An admin reviews each request.
 
-```bash
-cd web && VITE_SUPABASE_URL=http://localhost:54321 VITE_SUPABASE_ANON_KEY=mock npm run dev
-```
+## Privacy
 
-Open http://localhost:5173 and enter a name. In the mock, everyone is an admin.
+- Live locations are never stored. While the app is open, other users can see your name and location on the map; you can turn this off in Profile.
+- Clubs and other students see counts only, never who RSVP'd or checked in.
+- Assistant messages and flyer photos are sent to Gemini to be processed, but WalkPSU never stores them.
 
-**With a real Supabase project:** copy `web/.env.example` to `web/.env`, then follow [docs/SETUP.md](docs/SETUP.md)
-(migrations, keys, optional Auth0 login, Vercel deploy). Without Auth0, players sign in by entering a name.
+## How it works
 
-GPS needs HTTPS on a real phone, so test checking in on the Vercel deploy.
+- **Event pipeline:** a scheduled job syncs Penn State Discover into Postgres every 30 minutes. It matches each event to a building by name, then by map pin, and uses Gemini only for locations it still can't place.
+- **AI with guardrails:** Gemini interprets requests, while the server checks every event it returns and calculates the walking times itself. If Gemini is unavailable, the assistant falls back to keyword matching.
+- **Access control:** Postgres row-level security and database functions decide who can read and change data.
+- **Tests:** unit, SQL, API, and end-to-end tests cover the app, including the database security rules.
 
-## Tests
+| Part | Built with |
+|---|---|
+| Web app | React 19, TypeScript, Vite |
+| Map | MapLibre GL, OpenFreeMap, 958 campus building footprints from PASDA |
+| Data | Supabase (Postgres, Realtime, Storage) |
+| Login | Auth0 |
+| AI | Gemini |
+| Weather | National Weather Service |
+| Hosting | Vercel |
 
-From `web/`:
+## Team
 
-```bash
-npm test
-```
+Built by [aasifsalmann](https://github.com/aasifsalmann), [benso911](https://github.com/benso911), [jxs7190](https://github.com/jxs7190), [Raydish1](https://github.com/Raydish1), and [srivkl1](https://github.com/srivkl1).
 
-That runs unit tests ("For you" matching and the club dashboard's numbers), the SQL tests (every migration in
-in-process Postgres, through real row-level security), the API tests (event search, the Discover sync, and club
-insights, with Gemini faked), and end-to-end tests in headless Microsoft Edge against a production build. Also run
-`npm run lint` and `npm run build` before committing.
+## Project docs
 
-## Stack
-
-- React 19, Vite and TypeScript
-- MapLibre GL on OpenFreeMap tiles, with 958 campus building footprints from PASDA
-- Supabase: Postgres with row-level security, Realtime, Storage
-- Auth0 login, with an anonymous name-only fallback
-- Gemini for event search, placing events at buildings, and club suggestions
-- Vercel hosting
-
-## Docs
-
-- [docs/SETUP.md](docs/SETUP.md): setting up Supabase, Auth0, Vercel, and the campus-event sync
-- [docs/SCHEMA.md](docs/SCHEMA.md): tables, functions, and rules on the server
-- [CLAUDE.md](CLAUDE.md): architecture, project rules, and the fragile parts, for anyone (or any agent) changing the
-  code
+- [Database schema](docs/SCHEMA.md): tables, functions, and server rules
+- [Architecture notes](CLAUDE.md): how the app fits together and what to know before changing it
+- [Deployment setup](docs/SETUP.md): Supabase, Auth0, Vercel, and the event sync
